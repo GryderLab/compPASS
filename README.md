@@ -1,10 +1,8 @@
 # compPASS: Comparison of Pol2 Activity State Shifts
 
-<img width="800" height="921" alt="compass_logo" src="https://github.com/user-attachments/assets/a216932f-a753-4097-a569-0f30c6f50b79" />
-
 The **compPASS** pipeline captures the landscape of major changes in RNA Polymerase II (Pol2) profile across the genome. By moving beyond the traditional pausing ratio and quantifying multiple region-based ratios, compPASS classifies genes into distinct activity states and helps characterize the nature of a perturbation applied to cells with respect to Pol2 behavior.
 
-<img width="522" height="393" alt="compPASS overview" src="https://github.com/user-attachments/assets/b350ef1d-cf94-439a-92eb-1e692c07b35d" />
+<img width="898" height="398" alt="compass_header" src="https://github.com/user-attachments/assets/bf23bd3c-049c-4eeb-af82-1f0f41f79025" />
 
 ---
 
