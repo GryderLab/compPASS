@@ -44,7 +44,8 @@ script_source <- args[8]
 exclude_chrY <- args[9]
 output_name <- args[10]
 
-if (exclude_chrY != "T" || exclude_chrY != "F"){
+# v1.0 fix: the previous test used || and was always TRUE, so chrY was never excluded
+if (!(exclude_chrY %in% c("T", "F"))) {
   exclude_chrY <- "F"
 }
 exclude_chrY <- as.logical(exclude_chrY)
@@ -72,8 +73,19 @@ if (length(prescan_readcounts) < 2) {
 input.tb <- read.table(paste0(project_dir, "/", source_file_name),
                        sep = "\t", header = FALSE)
 
-# sanity check, resort by chr, gene-name and coordinates
-input.tb <- input.tb[order(input.tb[, 1], input.tb[, 5], input.tb[, 2]), ]
+# v1.0: segments are written as consecutive blocks of four rows per gene and bedtools multicov
+# preserves order, so blocks are used as-is (re-sorting by gene name interleaved the segments of
+# gene symbols that occur at more than one locus). Duplicated symbols receive unique identifiers.
+block_id <- rep(seq_len(nrow(input.tb) / NUMREGIONS), each = NUMREGIONS)
+first_rows <- input.tb[seq(1, nrow(input.tb), by = NUMREGIONS), ]
+dup_names <- first_rows[, GENAMELOC][duplicated(first_rows[, GENAMELOC]) |
+                                     duplicated(first_rows[, GENAMELOC], fromLast = TRUE)]
+if (length(dup_names) > 0) {
+  is_dup <- input.tb[, GENAMELOC] %in% dup_names
+  blk_start <- ave(input.tb[, 2], block_id, FUN = min)
+  input.tb[is_dup, GENAMELOC] <- paste0(input.tb[is_dup, GENAMELOC], "|", input.tb[is_dup, 1], ":", blk_start[is_dup])
+  cat(" - ", length(unique(dup_names)), " gene symbols occur at more than one locus; suffixed with |chr:start\n", sep = "")
+}
 
 if (dim(input.tb)[1] %% NUMREGIONS != 0) {
 print("Error, number of segment regions is not a multiple
@@ -83,7 +95,8 @@ of number of regions of interest, exiting!")
 
 # for every set of four regions, capture ratios and region changes
 k <- 1
-results.tb <- NULL
+results.list <- vector("list", nrow(input.tb) / NUMREGIONS)   # v1.0: avoid quadratic rbind
+li <- 0
 while(k <= dim(input.tb)[1]) {
   cur.rows <- input.tb[k:(k + (NUMREGIONS - 1)), ]
   cur_chr <- cur.rows[1, 1]
@@ -93,38 +106,23 @@ while(k <= dim(input.tb)[1]) {
   }
 
   strand <- cur.rows[1, STRANDLOC]
-  
-  # gene name
   gene_id <- cur.rows[1, GENAMELOC]
-  gene_len <- -1
-  
-  row.contents <- c()
-  if (strand == "+") {
-    gene_len <- as.numeric(cur.rows[3, 3]) -
-                as.numeric(cur.rows[3, 2]) +
-                .GlobalEnv$gene_start
+  # v1.0: order the four windows by their label (Promoter, TSSR, Gene Body, TESR) so the result does
+  # not depend on row order or strand
+  ord <- match(c("Promoter", "TSSR", "Gene Body", "TESR"), cur.rows[, 6])
+  if (any(is.na(ord))) { stop("Malformed segment block for gene ", gene_id) }
+  cur.rows <- cur.rows[ord, ]
+  gene_len <- as.numeric(cur.rows[3, 3]) - as.numeric(cur.rows[3, 2]) + .GlobalEnv$gene_start
+  row.contents <- as.numeric(calculateVals(
+                    cur.rows[, SAMPLEA.COL] * scalefactors[1],
+                    cur.rows[, SAMPLEB.COL] * scalefactors[2],
+                    gene_len))
 
-    row.contents.pre <- calculateVals(
-                    cur.rows[1:NUMREGIONS, SAMPLEA.COL] * scalefactors[1],
-                    cur.rows[1:NUMREGIONS, SAMPLEB.COL] * scalefactors[2],
-                    gene_len
-                    )
-    row.contents <- as.numeric(row.contents.pre)
-  } else {
-    gene_len <- (as.numeric(cur.rows[2,3]) - as.numeric(cur.rows[2,2])) + .GlobalEnv$gene_start
-    row.contents.pre <- calculateVals(
-                      cur.rows[NUMREGIONS:1, SAMPLEA.COL] * scalefactors[1],
-                      cur.rows[NUMREGIONS:1, SAMPLEB.COL] * scalefactors[2],
-                      gene_len
-                    )
-    row.contents <- as.numeric(row.contents.pre)
-  }
-  
-  results.tb <- rbind(results.tb,
-                      c(gene_id, gene_len, as.numeric(row.contents)))
+  li <- li + 1
+  results.list[[li]] <- c(gene_id, gene_len, as.numeric(row.contents))
   k <- k + NUMREGIONS
 }
-results.tb <- as.data.frame(results.tb)
+results.tb <- as.data.frame(do.call(rbind, results.list[seq_len(li)]))
 colnames(results.tb) <- c("GeneID", "GeneLength",
                           paste0(hdr, rep(1, NUMCOLS)), # sample 1 cols
 						  paste0(hdr, rep(2, NUMCOLS)), # sample 2 cols

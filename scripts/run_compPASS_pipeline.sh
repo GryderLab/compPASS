@@ -9,8 +9,8 @@
 
 
 # STEP 0: Reads in configuration file, includes path to BAM files and conda environments
-loc=$(pwd)
-source $loc/scripts/compass_config_file.sh
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${SCRIPT_DIR}/compass_config_file.sh"
 
 
 # STEP 1: Handles user inputs
@@ -24,6 +24,7 @@ function usage {
     echo -e "   [ -m not_spikein  ]  \\" # 
     echo -e "   [ -r resegment    ]  \\" # TRUE or FALSE (uses updated compass_config_file.sh to make new segments)
     echo -e "   [ -o output_dir   ]  \\" # default: creates a folder named "results"
+    echo -e "   [ -p profiles     ]  \\" # T or F, draw metagene profile plots with deeptools (default T)
     echo -e "   [ -v version      ]  \\" #
     echo -e "   [ -h]"
     echo -e "Use option -h|--help for more information"
@@ -43,7 +44,8 @@ function help {
     echo "   -B|--sample_b       : Prefix of sample B bam file in your designated input folder. Used to name bigwig"
     echo " [ -g|--gene_ref      ] : BED file of gene chr, start, end and strand information. Defaults to hg38 RefSeq intervals for genes of length > 2kb."
     echo " [ -n|--sample_names  ] : Names of samples A and B to be used in plots (format: name_a,name_b) Defaults to control,case."
-    echo " [ -m|--not_use_spike ] : Do not use spike in. If T, uses RPM normalization. Defaults to F."
+    echo " [ -m|--not_use_spike ] : T (default) = RPM normalization; F = spike-in (RRPM) normalization using SAMPLE/SpikeIn/spike_map_summary."
+    echo " [ -p|--profiles      ] : T (default) or F. Draw metagene profile plots (requires deepTools)."
     echo " [ -r|--resegment     ] : Set to T to resegment gene reference into regions of interest. Defaults to F."
     echo " [ -o|--output_dir    ] : Specify the name of the folder where results go in your designated output folder. Defaults to results."
     echo " [ -v|--version       ] : Displays the version."
@@ -52,7 +54,7 @@ function help {
 }
 
 function version {
-    echo "version 0.0.5, Feb 4th 2026"
+    echo "version 1.0.0"
     exit;
 }
 
@@ -68,6 +70,7 @@ for arg in "$@"; do
       "--not_use_spike") set -- "$@" "-m" ;;
       "--resegment")     set -- "$@" "-r" ;;
       "--output_dir")    set -- "$@" "-o" ;;
+      "--profiles")      set -- "$@" "-p" ;;
       "--version")       set -- "$@" "-v" ;;
       "--help")          set -- "$@" "-h" ;;
        *)                set -- "$@" "$arg"
@@ -82,11 +85,12 @@ fi
 g=$GENEREF
 n="sample_a,sample_b"
 r="F"
-m="F"
+m="T"
 o="results"
+p="T"
 
 
-while getopts ":A:B:g:n:m:r:o:v:h" OPT
+while getopts ":A:B:g:n:m:r:o:p:vh" OPT
 do
     case $OPT in
   A) A=$OPTARG;;
@@ -96,6 +100,7 @@ do
   m) m=$OPTARG;;
   r) r=$OPTARG;;
   o) o=$OPTARG;;
+  p) p=$OPTARG;;
   v) version  ;;
   h) help     ;;
   \?)
@@ -147,8 +152,13 @@ fi
 
 # Activates conda environment
 echo ""
-echo "Step 1: Activate conda environment"
-source activate $CONDAVAL
+echo "Step 1: Check environment"
+if [[ -n "${CONDAENV}" ]]; then
+    eval "$(conda shell.bash hook)" && conda activate "${CONDAENV}"
+fi
+for tool in bedtools samtools Rscript python3; do
+    command -v $tool >/dev/null 2>&1 || { echo "ERROR: $tool not found. Activate the compPASS environment (conda env create -f environment.yml)."; exit 1; }
+done
 # used on cluster
 #module load SAMtools
 #module load BEDTools/2.30.0-GCC-11.2.0
@@ -157,8 +167,8 @@ echo " - Env active."
 # Makes a new directory in output
 if [[ -d $OUTPUTDIR"/"$outdir ]];then
     echo " - Warning, directory $o already exists, content may be overwritten ..."
-else   
-    mkdir "$OUTPUTDIR/$outdir"
+else
+    mkdir -p "$OUTPUTDIR/$outdir"
 fi
 shortout=$OUTPUTDIR"/"$outdir
 
@@ -167,16 +177,16 @@ echo ""
 echo "Step 2: Check for segmented BED reference"
 
 #SEGMENTED=$(echo "$GENEREF" | sed s/".tsv"/"_segments.bed"/g)
+GENEREF="$g"
 SEGMENTED_BASENAME=$(basename "$GENEREF" .tsv)_segments.bed
-
-#if [[ ! -f "$REFSOURCE/${SEGMENTED_BASENAME}" || ${remake_segments} == "T" ]];then
-#    bash ${SCRIPTSOURCE}/make_segmented_bed.sh $GENEREF $REFSOURCE/${SEGMENTED_BASENAME} $SCRIPTSOURCE
-#    #echo "bash ${SCRIPTSOURCE}/make_segmented_bed.sh $GENEREF $shortout/$SEGMENTED $SCRIPTSOURCE"
-#else
-#    echo " - Segmented BED already made."
-#fi
-#
-SEGMENTED="$REFSOURCE/${SEGMENTED_BASENAME}"
+if [[ -f "$REFSOURCE/${SEGMENTED_BASENAME}" && ${remake_segments} != "T" ]]; then
+    SEGMENTED="$REFSOURCE/${SEGMENTED_BASENAME}"
+    echo " - Segmented BED found."
+else
+    SEGMENTED="$shortout/${SEGMENTED_BASENAME}"
+    bash ${SCRIPTSOURCE}/make_segmented_bed.sh "$GENEREF" "$SEGMENTED" "$SCRIPTSOURCE"
+    echo " - Segmented BED made from $GENEREF"
+fi
 # NOTE: file is created in sorted order; downstream conversions rely on all 4 segments being consecutive
 
 # STEP 3: Uses input to generate Pol2 array for samples A and B
@@ -281,8 +291,10 @@ echo "Step 5: Draw comparison plots from ratio table"
 mkdir -p $shortout/${n1}_vs_${n2}_genelists
 output_table=${n1}"_vs_"${n2}"_pol2_ratio_tb.tsv"
 
+export PROMOTER_L2FC_CUTOFF TSSR_L2FC_CUTOFF GENEBODY_L2FC_CUTOFF RATIO_L2FC_CUTOFF RATIO_THRESHOLD \
+       TOTAL_L2FC_CUTOFF LOW_POL2_QUANTILE LOSS_RATIO_RULE GENEREF GENESET_DIR
 Rscript $SCRIPTSOURCE/classify_genes_from_pol2_states.R $shortout ${comparison_file} \
- ${SCRIPTSOURCE} ${GCT} $n1 $n2 $shortout"/"${output_table}
+ ${SCRIPTSOURCE} ${GCT} $n1 $n2 $shortout"/"${output_table} || { echo "ERROR: classification failed"; exit 1; }
 #echo "Gene classifications made"
 
 
@@ -306,7 +318,7 @@ for list_to_plot in ${genes_to_plot};do
     bedlist=$bedlist","${curname}".txt"
 done 
 
-if [[ $namelist != "" ]];then
+if [[ $namelist != "" && $p == "T" ]] && command -v plotProfile >/dev/null 2>&1; then
     namelist="${namelist:1}"
     bedlist="${bedlist:1}"
 
@@ -344,26 +356,30 @@ if [[ $namelist != "" ]];then
     #                        -l $namelist -o $shortout/metagene_plots -n 10 -s 30 \
     #                        -m $m -g 1 -t $THREADCOUNT -r $r"
 
-    if [[ $m == "T" || m == "True" || m == "TRUE" ]]; then
+    mkdir -p $shortout/bigwigs
+    if [[ $m == "T" ]]; then
     python3 $SCRIPTSOURCE/plotHeatmap.py -b $bedlist -c $shortout/heatmap.config \
                             -l $namelist -o $shortout/metagene_plots -n 10 -s 30 \
                             -e $leftgenebp -y $genebodybp -k $rightgenebp \
+                            -d $shortout/bigwigs -f $SCRIPTSOURCE/genes_refseq.hg38fix.bed \
                             -m -g 1 -t $THREADCOUNT
     else
     python3 $SCRIPTSOURCE/plotHeatmap.py -b $bedlist -c $shortout/heatmap.config \
                             -l $namelist -o $shortout/metagene_plots -n 10 -s 30 \
                             -e $leftgenebp -y $genebodybp -k $rightgenebp \
+                            -d $shortout/bigwigs -f $SCRIPTSOURCE/genes_refseq.hg38fix.bed \
                             -g 1 -t $THREADCOUNT
     fi
     
 else
-    echo "No major gene changes found, no profile plots made"
+    echo " - Profile plots skipped (no gene lists, -p F, or deepTools not installed)"
 fi
 
 # STEP 7: Cleans up and removes temporary files
 #echo "Removing temporary files ..."
-mv $LOCATION/slurm-${SLURM_JOB_ID}.out $shortout/run_log.txt
-chmod 774 $shortout/*
+if [[ -n "${SLURM_JOB_ID}" && -f "slurm-${SLURM_JOB_ID}.out" ]]; then
+    cp "slurm-${SLURM_JOB_ID}.out" $shortout/run_log.txt
+fi
 #chgrp beg33 $shortout/* 
 
 #bash cleaning_up.sh

@@ -1,57 +1,123 @@
-# compPASS: Comparison of Pol2 Activity State Shifts
+# compPASS: comparing Pol II Activity State Shifts
 
-The **compPASS** pipeline captures the landscape of major changes in RNA Polymerase II (Pol2) profile across the genome. By moving beyond the traditional pausing ratio and quantifying multiple region-based ratios, compPASS classifies genes into distinct activity states and helps characterize the nature of a perturbation applied to cells with respect to Pol2 behavior.
+compPASS classifies how RNA Polymerase II (Pol II) occupancy shifts along each gene between two conditions.
+Each gene is divided into four windows: upstream (−800 to −30 bp from the TSS), TSS (−30 to +300 bp),
+gene body (+300 bp to the TES) and post-TES (TES to +4 kb). compPASS computes three ratios between
+adjacent windows and assigns every gene with sufficient Pol II to one of eight occupancy-shift classes,
+or to "unshifted". The classes describe changes in crosslinked Pol II occupancy, not mechanism.
 
-<img width="898" height="398" alt="compass_header" src="https://github.com/user-attachments/assets/bf23bd3c-049c-4eeb-af82-1f0f41f79025" />
+| Class (short label) | Pattern | Ratio |
+|---|---|---|
+| Stalling (`Stall`) | upstream shift: upstream ↑ relative to TSS | upstream / TSS |
+| Entering (`Entry`) | TSS shift: TSS ↑ relative to upstream | upstream / TSS |
+| Pausing (`Pause`) | promoter-proximal accumulation: TSS ↑ relative to gene body | TSS / gene body |
+| Releasing (`Release`) | gene-body shift: gene body ↑ relative to TSS | TSS / gene body |
+| Clogging (`Clog`) | gene-body retention: gene body ↑ relative to post-TES | gene body / post-TES |
+| Unloading (`Unload`) | post-TES shift: post-TES ↑ relative to gene body | gene body / post-TES |
+| Gain / Loss | > 2-fold change of total gene-proximal Pol II, no ratio class met | — |
 
----
-
-## Workflow
-
-<img width="1016" height="263" alt="compPASS workflow" src="https://github.com/user-attachments/assets/ee3cb890-558e-4c67-97dd-d14cdf7c385a" />
-
----
-
-## Inputs
-
-compPASS requires sequencing data in BAM format from two ChIP-seq or HiChIP-style experiments — ideally a control and a case — with total RNA Pol2 as the target.
-
-For each sample, the input folder must follow this structure:
-
-```
-SAMPLE_NAME/
-├── SAMPLE_NAME.bam
-├── SAMPLE_NAME.bam.bai
-└── SAMPLE_NAME.flagstat.txt
-```
-
-If spike-in reads are used, include an additional file at `SAMPLE_NAME/SpikeIn/spike_map_summary` containing one header line and one data line in the following tab-separated format:
-
-```
-total_reads    human_reads    orthogonal_reads
-```
+Exact rules (window and ratio cutoffs, absolute-ratio requirements, precedence and tie-breaks) are given in
+Table S1 of the paper and in `scripts/compass_config_file.sh`, where every value can be changed.
 
 ---
 
 ## Installation
 
-Create the conda environment from the provided YAML file:
+compPASS runs on Linux and macOS (Intel and Apple Silicon). It needs bash, Python 3, R, bedtools and samtools;
+deepTools is optional (metagene plots) and DESeq2 is optional (replicate statistics).
 
 ```bash
-conda env create -f compPASS_env.yaml
+git clone https://github.com/GryderLab/compPASS.git
+cd compPASS
+conda env create -f environment.yml      # or: mamba env create -f environment.yml
+conda activate compPASS
 ```
 
-Once installation is complete, organize your input data into the folder structure described above under the `input/` directory (or any input folder of your choice).
+On Apple Silicon, if conda cannot find a package for `osx-arm64`, create the environment under Rosetta:
+`CONDA_SUBDIR=osx-64 conda env create -f environment.yml`.
 
----
+A container is also provided: `docker run --rm -v $PWD:/data ghcr.io/gryderlab/compass:1.0 ...` (see `Dockerfile`).
+
+> `compPASS_env.yaml` (versions ≤ 0.0.5) was an exported Linux environment and cannot be solved on macOS.
+> Use `environment.yml`.
+
+## Quick start (about 5 minutes)
+
+```bash
+bash tests/run_test.sh          # runs compPASS on a chr19 subset of L3.6pl DMSO vs enitociclib Pol II ChIP-seq
+```
+
+## Inputs
+
+Put each sample in its own folder under `input/` (or set `COMPASS_DATASOURCE`):
+
+```
+input/SAMPLE_NAME/SAMPLE_NAME.bam
+input/SAMPLE_NAME/SAMPLE_NAME.bam.bai
+input/SAMPLE_NAME/SAMPLE_NAME.flagstat.txt          # samtools flagstat output (used for RPM)
+input/SAMPLE_NAME/SpikeIn/spike_map_summary         # optional; only for -m F (spike-in normalization)
+```
+
+`spike_map_summary` has one header line and one data line: `total_reads  human_reads  orthogonal_reads`.
+
+## Running
+
+Two conditions, one library each:
+
+```bash
+bash scripts/run_compPASS_pipeline.sh -A DMSO_sample -B treated_sample -n DMSO,treated -o my_run
+```
+
+| Option | Meaning | Default |
+|---|---|---|
+| `-A`, `-B` | control and treated sample folder names | required |
+| `-n` | display names `control,treated` | `sample_a,sample_b` |
+| `-m` | `T` = RPM normalization; `F` = spike-in (reference-adjusted RPM) | `T` |
+| `-g` | gene reference (tab-separated: chr, start, end, strand, gene, overlap flag) | hg38 RefSeq genes ≥ 2 kb |
+| `-r` | `T` = rebuild the four windows from the gene reference | `F` |
+| `-p` | `T`/`F` draw metagene profiles (needs deepTools) | `T` |
+| `-o` | output folder name | `results` |
+
+Biological replicates (recommended; ≥ 2 per condition):
+
+```bash
+bash scripts/run_compPASS_replicates.sh -s samples.tsv -o my_replicate_run
+```
+
+where `samples.tsv` has columns `sample`, `condition` (`control` or `case`) and `bam`. Replicate mode classifies the
+pooled data and then tests every criterion with DESeq2. Window changes use `~ condition`. Ratio changes use the
+interaction `~ condition + condition:replicate + condition:window`. Each gene therefore receives adjusted P values
+and a `stat_supported` flag.
+
+### Thresholds
+
+Defaults are the approximate 90th percentiles of replicate-to-replicate variability in Pol II ChIP-seq (Fig. S2).
+To derive thresholds from your own control replicates:
+
+```bash
+python3 scripts/calibrate_thresholds.py control_rep1.bam control_rep2.bam control_rep3.bam > my_thresholds.sh
+```
+
+then copy the values into `scripts/compass_config_file.sh`. Recalibrate for assays with a different dynamic range,
+such as nascent-RNA data or CUT&Tag.
 
 ## Outputs
 
-Each successful run of the compPASS pipeline produces the following outputs:
+- `*_pol2_ratio_tb.tsv` and `full_table_*_pol2_ratios.tsv`: window RPM, ratios and log2 fold changes for every
+  considered gene, the final class (`ratioclass`), every class whose criteria were met (`criteria_met`), and whether the
+  tie-break was used (`ambiguous`).
+- `*_genelists/`: genes in each class.
+- `*_enrichment_table.txt`: hypergeometric enrichment of each class in each gene category or gene set, with k, n,
+  K, N, fold enrichment, P and Benjamini–Hochberg q (all classes × sets tested).
+- Plots: window and ratio scatterplots, radar plot, bar plots, donut plot, total-Pol II plots, cumulative distributions,
+  and metagene profiles.
+- Replicate mode: `*_replicate_statistics.tsv` (DESeq2 log2FC and padj for each window, ratio and total; `stat_supported`).
 
-- **Results table** — A tab-separated values (TSV) file containing RPM values for sample A's regions of interest along with calculated ratios, the equivalent RPM values and ratios for sample B, and the log2 fold change (sample B RPM / sample A RPM) for each region.
-- **Scatterplots** — Plots of L2FC values for paired regions (promoter vs. TSS, TSS vs. gene body, and gene body vs. TES). Genes are highlighted in red or blue according to their classification as stalling/entering, pausing/releasing, or clogging/unloading.
-- **Radar plots** — Visualizations showing the number of genes assigned to each of the eight activity state classifications.
-- **Gene lists** — Text files listing the genes assigned to each class.
-- **Average signal plots** — Plots of Pol2-associated RPM signal averaged across the loci of genes in each class.
-- **Enrichment dot plots** — Enrichment visualizations for the user-provided gene sets across the compPASS gene categories.
+## Citation
+
+Asante Y, Gryder BE. Rare RNA Polymerase II occupancy-shift patterns mark the cancer-driving genes most affected by
+epigenetic perturbation. (2026). Code archived at Zenodo, DOI: [to be assigned].
+
+## Changes in v1.0
+
+See `CHANGELOG.md`.

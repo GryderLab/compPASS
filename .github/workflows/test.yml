@@ -1,0 +1,22 @@
+name: compPASS tests
+on: [push, pull_request]
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-13, macos-14]   # Linux, macOS Intel, macOS Apple Silicon
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-file: environment.yml
+          cache-environment: true
+      - name: Run test dataset
+        run: bash tests/run_test.sh
+      - name: Check expected output
+        run: python3 tests/check_test_output.py

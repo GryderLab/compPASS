@@ -2,30 +2,13 @@
 # process Pol2 compare table
 options(warn = -1)
 
-myPaths <- .libPaths()
-conda_R_path <- myPaths[grepl("/envs/compPASS/", myPaths)]
-
-suppressPackageStartupMessages(library(pheatmap,
-                               lib.loc = conda_R_path))
-suppressPackageStartupMessages(library(dplyr,
-                               lib.loc = conda_R_path))
-suppressPackageStartupMessages(library(tidyr,
-                               lib.loc = conda_R_path))
-suppressPackageStartupMessages(library(cowplot,
-                               lib.loc = conda_R_path))
-suppressPackageStartupMessages(library(ggplot2,
-                               lib.loc = conda_R_path))
-suppressPackageStartupMessages(library(ggrepel,
-                               lib.loc = conda_R_path))
-suppressPackageStartupMessages(library(UpSetR,
-                               lib.loc = conda_R_path))
-
-if (!require(fmsb)) {
-  install.packages("fmsb", repo = "cran.case.edu")
-  suppressPackageStartupMessages(library(fmsb,
-                                 version="0.7.6"))
+# v1.0: load packages from the active library path (previously forced to a conda path
+# containing "/envs/compPASS/", which failed for any other environment name or installation)
+for (pkg in c("pheatmap", "dplyr", "tidyr", "cowplot", "ggplot2", "ggrepel", "UpSetR", "fmsb")) {
+  if (!suppressPackageStartupMessages(require(pkg, character.only = TRUE, quietly = TRUE))) {
+    stop("R package '", pkg, "' is not installed. Create the environment with: conda env create -f environment.yml")
+  }
 }
-
 
 options(scipen = 999)
 
@@ -380,70 +363,56 @@ makeRatioCDPlot <- function(pol2ratios, ratio.short, value.name,
 }
 
 # make dot plot with gene category enrichment
-makeEnrichmentDotPlot <- function(pol2ratios, gene_cat, focus.grps) {
-  # left join gene_cat with decided class
-  
-  # rows from column names - first two are ID and length
-  gene.cat.names <- colnames(gene_cat)[3:ncol(gene_cat)]
-  
-  out.tb <- NULL
-  for(cur.cat in gene.cat.names) {
-    pvals.list <- c()
-    for (grp in focus.grps) {
-      # get hypergeometric enrichment score for each group
-      select_set <- pol2ratios$GeneID[pol2ratios$GeneID %in% gene_cat$GeneID[gene_cat[[cur.cat]]]]
-      pvals.list <- append(pvals.list,
-                           getCategoryPvalue(pol2ratios,
-                                             select_set,
-                                             grp))
-    }
-    out.tb <- rbind(out.tb, c(cur.cat, pvals.list))
+# v1.0: uses the final class (ratioclass), adds gene sets from a folder (one gene per line, .txt or
+# MSigDB .grp), reports k, n, K, N, fold enrichment, exact hypergeometric P and Benjamini-Hochberg q
+# across ALL classes x gene sets tested, and plots -log10(q).
+readGeneSets <- function(gene_cat, geneset_dir = "") {
+  sets <- list()
+  for (cur.cat in colnames(gene_cat)[3:ncol(gene_cat)]) {
+    sets[[cur.cat]] <- gene_cat$GeneID[as.logical(gene_cat[[cur.cat]])]
   }
-  out.tb <- as.data.frame(out.tb)
-  colnames(out.tb) <- c("Gene Class", focus.grps)
-  out.tb[,c(2:ncol(out.tb))] <- apply(out.tb[,c(2:ncol(out.tb))], 2, as.numeric)
-  
-  out.tb.pv <- pivot_longer(out.tb, cols=c(-"Gene Class"),
-                            names_to = "outcome",values_to = "pLog_hyper")
-  y.axis.order <- c("Stall", "Entry",
-                    "Pause", "Release",
-                    "Clog", "Unload",
-                    "Gain", "Loss")
-  #x.axis.order
-  out.tb.pv$isSig <- ifelse(out.tb.pv$pLog_hyper > 1.3, TRUE, FALSE)
-  out.plot <- ggplot(out.tb.pv)+
-    geom_point(aes(x = `Gene Class`, y = factor(outcome, levels=focus.grps),
-                   size = pLog_hyper, color = isSig)) +
-    scale_y_discrete("") +
-    scale_x_discrete("") +
-    scale_color_manual(values = c("grey", "orange")) +
-    theme_classic() +
-    theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 0.5))
-
-  # melt table
-  return(list(out.plot, out.tb))
-  
-  # bubble plot
-
+  if (geneset_dir != "" && dir.exists(geneset_dir)) {
+    files <- list.files(geneset_dir, pattern = "\\.(txt|grp)$", recursive = TRUE, full.names = TRUE)
+    for (f in files) {
+      g <- trimws(readLines(f, warn = FALSE))
+      g <- g[g != "" & !grepl("^#", g)]
+      nm <- sub("\\.v[0-9]+\\..*$", "", sub("\\.(txt|grp)$", "", basename(f)))
+      if (length(g) > 0 && g[1] == nm) g <- g[-1]
+      sets[[nm]] <- unique(g)
+    }
+  }
+  sets
 }
 
-getCategoryPvalue <- function(pol2ratios, select_set, target_var) {
-  gene_subset <- pol2ratios[pol2ratios$GeneID %in% select_set, ]
-
-  # Total number of genes
+makeEnrichmentDotPlot <- function(pol2ratios, gene_cat, focus.grps, geneset_dir = "") {
+  sets <- readGeneSets(gene_cat, geneset_dir)
   N <- nrow(pol2ratios)
-  
-  # Total number of "successes" in population (target_var == TRUE)
-  K <- length(select_set)# i.e. genes where category is T
-  
-  # Size of subset
-  n <- sum(pol2ratios$mergedclass == target_var)
-  
-  # Number of "successes" in subset
-  k <- sum(gene_subset$mergedclass == target_var)
-  
-  p_val <- (phyper(k - 1, K, N - K, n, lower.tail = FALSE))
-  return(round(-log10(p_val),3))
+  rows <- list()
+  for (nm in names(sets)) {
+    in.set <- pol2ratios$GeneID %in% sets[[nm]]
+    K <- sum(in.set)
+    for (grp in focus.grps) {
+      in.cls <- pol2ratios$ratioclass == grp
+      n <- sum(in.cls); k <- sum(in.cls & in.set)
+      p <- if (n > 0 && K > 0) phyper(k - 1, K, N - K, n, lower.tail = FALSE) else 1
+      fold <- if (n > 0 && K > 0) (k / n) / (K / N) else NA
+      rows[[length(rows) + 1]] <- data.frame(GeneSet = nm, Class = grp, k = k, n_class = n, K_set = K,
+                                             N_universe = N, fold = fold, p = p)
+    }
+  }
+  out.tb <- do.call(rbind, rows)
+  out.tb$q_BH <- p.adjust(out.tb$p, method = "BH")
+  out.tb$fold <- round(out.tb$fold, 3); out.tb$p <- signif(out.tb$p, 4); out.tb$q_BH <- signif(out.tb$q_BH, 4)
+  out.tb$mlog10q <- -log10(out.tb$q_BH)
+  out.tb$isSig <- out.tb$q_BH < 0.05
+  out.plot <- ggplot(out.tb) +
+    geom_point(aes(x = GeneSet, y = factor(Class, levels = focus.grps), size = mlog10q, color = isSig)) +
+    scale_y_discrete("") + scale_x_discrete("") +
+    scale_size_continuous("-log10 q (BH)") +
+    scale_color_manual("q < 0.05", values = c(`FALSE` = "grey", `TRUE` = "orange")) +
+    theme_classic() +
+    theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1))
+  return(list(out.plot, out.tb))
 }
 
 #compareRatiosToGEX <- function(pol2ratios, tpm.file) {

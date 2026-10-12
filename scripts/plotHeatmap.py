@@ -20,8 +20,8 @@ dpi = 600
 rpm_max = -1
 type_ = "gene"
 sort_sample = 1
-data_path = "/mnt/vstor/SOM_GENE_BEG33/ChIP_seq/hg38/DATA/"
-tss_file = "/mnt/vstor/SOM_GENE_BEG33/software/compPASS/scripts/genes_refseq.hg38fix.bed"
+data_path = "bigwigs"   # set with -d; previously hard-coded to a cluster path
+tss_file = None         # set with -f; defaults to scripts/genes_refseq.hg38fix.bed
 plot_name="pol2_state_shift_profiles"
 
 def run_command(cmd):
@@ -57,13 +57,13 @@ def read_config_file(config_file):
 
             if ext == "bam":
                 bam_file = bw_file
-                bw_file = f"{data_path}/{main}/{main}.{bin_size}.RPM.bw"
+                os.makedirs(data_path, exist_ok=True)
+                bw_file = f"{data_path}/{main}.{bin_size}.RPM.bw"
                 if not Path(bw_file).exists():
                     cmd = f"bamCoverage -e {ext_len} -b {bam_file} -o {bw_file} --outFileFormat bigwig --smoothLength {smooth_length} --binSize {bin_size} --normalizeUsing CPM -p {num_processors}"
                     run_command(cmd)
-                    subprocess.run(f"chgrp beg33 {bw_file}", shell=True)
 
-                spike_in_file = f"{Path(bw_file).parent}/SpikeIn/spike_map_summary"
+                spike_in_file = f"{Path(bam_file).parent}/SpikeIn/spike_map_summary"
                 if Path(spike_in_file).exists() and not not_spikein:
                     with open(spike_in_file, 'r') as spike_in_f:
                         spike_in_f.readline()  # skip header
@@ -71,12 +71,11 @@ def read_config_file(config_file):
                         summary_fields = summary_line.split('\t')
                         scale_factor_raw = 1000000 / float(summary_fields[2])
                         scale_factor = f"{scale_factor_raw:.4f}"
-                        bw_file = f"{data_path}/{main}/{main}.{bin_size}.scaled.bw"
+                        bw_file = f"{data_path}/{main}.{bin_size}.scaled.bw"
                         if not Path(bw_file).exists():
                             cmd = f"bamCoverage -e {ext_len} -b {bam_file} -o {bw_file} --outFileFormat bigwig --smoothLength {smooth_length} --binSize {bin_size} --scaleFactor {scale_factor} -p {num_processors}"
                             run_command(cmd)
-                            subprocess.run(f"chgrp beg33 {bw_file}", shell=True)
-
+        
             bws.append(bw_file)
             bwlabels.append(bw_label)
             colors.append(color)
@@ -103,10 +102,14 @@ def parse_args():
     parser.add_argument('-g', type=int, default=sort_sample, help="Sort by sample, default: 1")
     parser.add_argument('-x', type=float, default=rpm_max, help="Y-max in RPM as a float value, overrides config max if set")
     parser.add_argument('-a', type=str, default=plot_name, help="heatmap name")
+    parser.add_argument('-d', type=str, default="bigwigs", help="folder for bigWig files generated from BAMs")
+    parser.add_argument('-f', type=str, default=str(Path(__file__).resolve().parent / "genes_refseq.hg38fix.bed"), help="gene BED used to place genes")
     return parser.parse_args()
 
 
 def main():
+    # these are read inside read_config_file(); declare global so command-line values are used
+    global num_processors, bin_size, smooth_length, not_spikein
     args = parse_args()
 
     bed_list = args.b
@@ -126,7 +129,9 @@ def main():
     plot_name=args.a
     type_ = "gene"
     bed_labels = args.l # input in bash
-    tss_file = f"{output_dir}/genes_refseq.hg38fix.bed"
+    global data_path
+    data_path = args.d
+    tss_file = args.f
 
     # Validate type
     #if type_ not in ["bed", "gene"]:
@@ -149,13 +154,11 @@ def main():
     for gene_list in gene_lists:
         out_name = f"{output_dir}/{Path(gene_list).stem}_tss.bed"
         out_list.append(out_name)
-        subprocess.run(f"chgrp beg33 {gene_list}", shell=True)
-        subprocess.run(f"dos2unix {gene_list}", shell=True)
 
         genes = {}
         with open(gene_list, 'r') as gene_file:
             for line in gene_file:
-                genes[line.strip()] = ""
+                genes[line.strip().rstrip("\r")] = ""   # tolerate Windows line endings (replaces dos2unix call)
 
         with open(out_name, 'w') as tss_out_file, open(tss_file, 'r') as tss_file_obj:
             for line in tss_file_obj:
@@ -203,7 +206,6 @@ def main():
     cmd = f"plotProfile --perGroup -m {matrix_zfile} --numPlotsPerRow 2 --regionsLabel {bed_labels} -o {profile_file} --refPointLabel {ref_label} {ymax_option}"
     run_command(cmd)
 
-    subprocess.run(f"chgrp beg33 {output_dir}*", shell=True)
 
 
 if __name__ == "__main__":
