@@ -153,7 +153,7 @@ such as nascent-RNA data or CUT&Tag.
 - `*_comp_pol2_normalization.tsv`: normalization mode and global median shift.
 - Replicate mode: `*_replicate_statistics.tsv` (DESeq2 log2FC and padj for each window, ratio and total; `stat_supported`);
   `replicate_runs_summary.tsv` (per-pair and null runs: % shifted, class composition); `replicate_class_concordance.tsv`
-  (per class: genes called in each pair, mean Jaccard); `replicate_gene_support.tsv` (per gene: class in each pair and
+  (per class: genes called in each pair, mean Jaccard, null-to-matched ratio as a false-discovery estimate); `replicate_gene_support.tsv` (per gene: class in each pair and
   number of pairs agreeing with the pooled class).
 
 ## Citation

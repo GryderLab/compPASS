@@ -6,7 +6,8 @@ Mode 'prepare': writes two-sample coverage files for every matched control/case 
 ("null" comparisons, in which no biology should be called), plus runs.tsv listing them.
 Mode 'summarize': reads the per-run class tables and the pooled table and writes
   replicate_runs_summary.tsv      % of considered genes shifted, and class composition, per run
-  replicate_class_concordance.tsv per class: genes called in each matched pair, mean pairwise Jaccard
+  replicate_class_concordance.tsv per class: genes called in each matched pair, mean pairwise Jaccard, and the mean number
+                                  of genes called in null vs matched comparisons (null_to_matched: a per-class false-discovery estimate)
   replicate_gene_support.tsv      per gene: class in each matched pair, number of pairs agreeing with pooled class
 and prints the empirical false-positive rate (mean % of considered genes shifted in null comparisons).
 
@@ -77,7 +78,12 @@ def summarize(out):
         for k in CLASSES:
             sets = {r.run: set(calls[r.run][calls[r.run] == k].index) for r in matched}
             jac = [len(sets[a] & sets[b]) / len(sets[a] | sets[b]) for a, b in itertools.combinations(sets, 2) if sets[a] | sets[b]]
-            conc.append(dict(cls=k, **{f"n_{r}": len(s) for r, s in sets.items()}, mean_jaccard=round(np.mean(jac), 3) if jac else np.nan))
+            mean_matched = np.mean([len(s) for s in sets.values()])
+            null_runs = [r.run for r in runs.itertuples() if r.kind == "null"]
+            mean_null = np.mean([(calls[r] == k).sum() for r in null_runs]) if null_runs else np.nan
+            conc.append(dict(cls=k, **{f"n_{r}": len(s) for r, s in sets.items()}, mean_jaccard=round(np.mean(jac), 3) if jac else np.nan,
+                             mean_n_matched=round(mean_matched, 1), mean_n_null=round(mean_null, 1) if len(null) else np.nan,
+                             null_to_matched=round(mean_null / mean_matched, 3) if len(null) and mean_matched else np.nan))
         pd.DataFrame(conc).to_csv(f"{out}/replicate_class_concordance.tsv", sep="\t", index=False)
         g = pd.DataFrame({r.run: calls[r.run] for r in matched})
         g["pooled"] = pooled.reindex(g.index).fillna("not_considered")
