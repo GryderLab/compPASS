@@ -595,5 +595,5 @@ cat(" - Enrichment plots made.\n")
 pdf(file=paste0(project_dir, "/",
                curname, "_radar_plot_100perc.pdf"),
                width=6,height=6)
-print(getRadar(pol2ratios, 100))
+invisible(getRadar(pol2ratios, 100))
 graphics.off()

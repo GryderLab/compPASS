@@ -93,6 +93,27 @@ of number of regions of interest, exiting!")
   stop()
 }
 
+# v1.0: global shift diagnostic and optional median-centering (NORM_MODE=MEDIAN, pipeline option -m M).
+# The shift is the median log2(case/control) of total gene-proximal Pol II (sum of the four windows) over
+# genes above the low-Pol II quantile in both samples. Under RPM it should be ~0 by construction unless the
+# perturbation changes the fraction of reads at genes; under spike-in normalization it estimates the global change.
+norm_mode <- toupper(Sys.getenv("NORM_MODE", "RPM"))
+low_q <- as.numeric(Sys.getenv("LOW_POL2_QUANTILE", "0.3"))
+keep_rows <- if (exclude_chrY) input.tb[, 1] != "chrY" else rep(TRUE, nrow(input.tb))
+totA <- tapply(input.tb[keep_rows, SAMPLEA.COL] * scalefactors[1], block_id[keep_rows], sum)
+totB <- tapply(input.tb[keep_rows, SAMPLEB.COL] * scalefactors[2], block_id[keep_rows], sum)
+ok <- totA > quantile(totA, low_q) & totB > quantile(totB, low_q)
+global_shift <- median(log2((totB[ok] + 0.1) / (totA[ok] + 0.1)))
+cat(sprintf(" - Global median log2(case/control) of total gene-proximal Pol II: %.3f (%d genes; normalization %s)\n",
+            global_shift, sum(ok), norm_mode))
+if (norm_mode == "MEDIAN") {
+  scalefactors[2] <- scalefactors[2] / 2^global_shift
+  cat(" - Median-centering applied: case values divided by", signif(2^global_shift, 4), "\n")
+}
+writeLines(c("normalization\tglobal_median_log2_shift\tn_genes\tmedian_centering_factor",
+             paste(norm_mode, round(global_shift, 4), sum(ok), ifelse(norm_mode == "MEDIAN", round(2^global_shift, 4), 1), sep = "\t")),
+           paste0(sub("\\.tsv$", "", output_name), "_normalization.tsv"))
+
 # for every set of four regions, capture ratios and region changes
 k <- 1
 results.list <- vector("list", nrow(input.tb) / NUMREGIONS)   # v1.0: avoid quadratic rbind

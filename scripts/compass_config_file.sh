@@ -36,6 +36,11 @@ TOTAL_L2FC_CUTOFF=1
 LOW_POL2_QUANTILE=0.3          # genes below this quantile of mean upstream or TSS RPM are not considered
 LOSS_RATIO_RULE="control_below" # absolute-ratio rule for loss-type classes: control_below | control_above | none
 
+# bigWig input (-i bigwig)
+BW_UPSTREAM="sense"   # strand-specific input: upstream window uses sense strand (sense) or sense + antisense/divergent (both)
+BW_NORM="total"       # total: window signal / total bigWig signal x 1e6; none: use values as they are (e.g. spike-in scaled)
+BW_DIVIDE=1           # with BW_NORM=none, divide window sums by this (e.g. fragment length for coverage tracks)
+
 # exclude chromosome Y (T/F)
 EXCLUDE_CHR_Y=T
 

@@ -21,7 +21,8 @@ function usage {
     echo -e "    -B sample_b_input  \\" # the perturbed BAM file (prefix)
     echo -e "   [ -g GENE_REF     ]  \\" #
     echo -e "   [ -n sample_names ]  \\" # sampleA_name,sampleB_name (comma separated)
-    echo -e "   [ -m not_spikein  ]  \\" # 
+    echo -e "   [ -m normalization ] \\" # T = RPM (default), F = spike-in RRPM, M = RPM + median-centering
+    echo -e "   [ -i input_type   ]  \\" # bam (default) or bigwig
     echo -e "   [ -r resegment    ]  \\" # TRUE or FALSE (uses updated compass_config_file.sh to make new segments)
     echo -e "   [ -o output_dir   ]  \\" # default: creates a folder named "results"
     echo -e "   [ -p profiles     ]  \\" # T or F, draw metagene profile plots with deeptools (default T)
@@ -44,7 +45,11 @@ function help {
     echo "   -B|--sample_b       : Prefix of sample B bam file in your designated input folder. Used to name bigwig"
     echo " [ -g|--gene_ref      ] : BED file of gene chr, start, end and strand information. Defaults to hg38 RefSeq intervals for genes of length > 2kb."
     echo " [ -n|--sample_names  ] : Names of samples A and B to be used in plots (format: name_a,name_b) Defaults to control,case."
-    echo " [ -m|--not_use_spike ] : T (default) = RPM normalization; F = spike-in (RRPM) normalization using SAMPLE/SpikeIn/spike_map_summary."
+    echo " [ -m|--not_use_spike ] : T (default) = RPM normalization; F = spike-in (RRPM) normalization using SAMPLE/SpikeIn/spike_map_summary;"
+    echo "                          M = RPM followed by median-centering (assumes no global change in gene-proximal Pol II)."
+    echo "                          The global median shift (case vs control) is reported in every mode."
+    echo " [ -i|--input_type    ] : bam (default) or bigwig. bigwig: SAMPLE/SAMPLE.bw (unstranded) or SAMPLE/SAMPLE.plus.bw +"
+    echo "                          SAMPLE/SAMPLE.minus.bw (strand-specific nascent RNA). See BW_UPSTREAM / BW_NORM in compass_config_file.sh."
     echo " [ -p|--profiles      ] : T (default) or F. Draw metagene profile plots (requires deepTools)."
     echo " [ -r|--resegment     ] : Set to T to resegment gene reference into regions of interest. Defaults to F."
     echo " [ -o|--output_dir    ] : Specify the name of the folder where results go in your designated output folder. Defaults to results."
@@ -71,6 +76,7 @@ for arg in "$@"; do
       "--resegment")     set -- "$@" "-r" ;;
       "--output_dir")    set -- "$@" "-o" ;;
       "--profiles")      set -- "$@" "-p" ;;
+      "--input_type")    set -- "$@" "-i" ;;
       "--version")       set -- "$@" "-v" ;;
       "--help")          set -- "$@" "-h" ;;
        *)                set -- "$@" "$arg"
@@ -88,9 +94,10 @@ r="F"
 m="T"
 o="results"
 p="T"
+i="bam"
 
 
-while getopts ":A:B:g:n:m:r:o:p:vh" OPT
+while getopts ":A:B:g:n:m:r:o:p:i:vh" OPT
 do
     case $OPT in
   A) A=$OPTARG;;
@@ -101,6 +108,7 @@ do
   r) r=$OPTARG;;
   o) o=$OPTARG;;
   p) p=$OPTARG;;
+  i) i=$OPTARG;;
   v) version  ;;
   h) help     ;;
   \?)
@@ -126,15 +134,45 @@ if [[ $m == "FALSE" ]];then
     m="F";
 fi
 
-if [[ $m != "T" && $m != "F" ]];then
+if [[ $m == "MEDIAN" ]];then
+    m="M";
+fi
+
+if [[ $m != "T" && $m != "F" && $m != "M" ]];then
     echo "Normalization variable not recognized, using RPM";
-    m="F";
+    m="T";   # v1.0 fix: previously fell back to spike-in (F) despite the message
+fi
+case $m in T) NORM_MODE="RPM";; F) NORM_MODE="SPIKEIN";; M) NORM_MODE="MEDIAN";; esac
+export NORM_MODE
+
+input_type=$(echo "$i" | tr '[:upper:]' '[:lower:]')
+if [[ $input_type != "bam" && $input_type != "bigwig" ]]; then
+    echo "Input type must be bam or bigwig. Exiting."; exit 1
 fi
 
 n1=$(echo "${n}" | cut -d "," -f 1)
 n2=$(echo "${n}" | cut -d "," -f 2)
 remake_segments="$r"
 outdir="$o"
+# bigWig input: SAMPLE/SAMPLE.bw (unstranded) or SAMPLE/SAMPLE.plus.bw + SAMPLE/SAMPLE.minus.bw (stranded)
+function find_bigwig {
+    local d="$DATASOURCE/$1/$1"
+    if [[ -f "$d.plus.bw" && -f "$d.minus.bw" ]]; then echo "$(realpath "$d.plus.bw"),$(realpath "$d.minus.bw")";
+    elif [[ -f "$d.bw" ]]; then realpath "$d.bw";
+    elif [[ -f "$d.bigwig" ]]; then realpath "$d.bigwig";
+    fi
+}
+
+if [[ $input_type == "bigwig" ]]; then
+    src_bw1=$(find_bigwig "$A"); src_bw2=$(find_bigwig "$B")
+    if [[ -z "$src_bw1" || -z "$src_bw2" ]]; then
+        echo "bigWig input not found (expected SAMPLE/SAMPLE.bw or SAMPLE/SAMPLE.plus.bw + .minus.bw). Exiting."; exit 1
+    fi
+    if [[ $m == "F" ]]; then
+        echo "Spike-in mode (-m F) is not available for bigWig input; supply spike-in-scaled bigWigs with BW_NORM=none. Exiting."; exit 1
+    fi
+    p="F"   # metagene profiles are drawn from BAM files
+else
 src_bam1=$(realpath "$DATASOURCE/$A/$A.bam")
 src_bam2=$(realpath "$DATASOURCE/$B/$B.bam")
 
@@ -148,6 +186,7 @@ if [[ ! -f "${src_bam2}" ]]; then
     echo "sample_b not found. Exiting."
     usage
     exit 1
+fi
 fi
 
 # Activates conda environment
@@ -194,7 +233,12 @@ echo ""
 echo "Step 3: Make annotated coverage map from segmented gene reference."
 
 coverage_file=${n1}"_vs_"${n2}"_gene_coverage.bed"
-if [[ ! -s "$shortout/${coverage_file}" ]]; then
+if [[ $input_type == "bigwig" ]]; then
+    echo " - Summing bigWig signal in windows (upstream strand: ${BW_UPSTREAM}; normalization: ${BW_NORM}) ..."
+    python3 $SCRIPTSOURCE/bigwig_window_signal.py --segments "$SEGMENTED" --samples "$src_bw1" "$src_bw2" \
+        --upstream "${BW_UPSTREAM}" --norm "${BW_NORM}" --divide "${BW_DIVIDE}" --out "$shortout/${coverage_file}" || exit 1
+    echo " - Coverage BED made from bigWigs"
+elif [[ ! -s "$shortout/${coverage_file}" ]]; then
         echo " - Reading from input BAMs, please be patient ..."
         bedtools multicov -bams "${src_bam1}" "${src_bam2}" -bed $SEGMENTED > $shortout"/"${coverage_file}
         echo " - Coverage BED made"
@@ -221,7 +265,11 @@ echo "Step 4a: Get read counts for normalization"
 counts1=0
 counts2=0
 
-if [[ $m == "F" ]]; then
+if [[ $input_type == "bigwig" ]]; then
+    echo "bigWig input: window values are already per-million (BW_NORM=${BW_NORM})."
+    counts1=1000000; counts2=1000000
+    read_counts_csp="${counts1},${counts2}"
+elif [[ $m == "F" ]]; then
     echo "Using RRPM normalization."
     # using spike-in, grab from SpikeIn folder
     spikein1=${DATASOURCE}"/"$A"/SpikeIn/spike_map_summary"
@@ -245,6 +293,7 @@ if [[ $m == "F" ]]; then
 
 else
     echo "Using RPM normalization."
+    [[ $m == "M" ]] && echo " - followed by median-centering of total gene-proximal Pol II (-m M)"
     # not using spike-in, grab from flagstat.txt
     flagstat1="${DATASOURCE}/$A/$A.flagstat.txt"
     flagstat2="${DATASOURCE}/$B/$B.flagstat.txt"

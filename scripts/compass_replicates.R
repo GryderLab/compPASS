@@ -44,9 +44,17 @@ ratio <- function(A, B, nm) {
   m <- cbind(W[[A]], W[[B]])
   cd <- rbind(transform(ss, window = "A"), transform(ss, window = "B")); cd$window <- factor(cd$window, c("A", "B"))
   colnames(m) <- paste0(cd$sample, "_", cd$window)
-  dds <- DESeqDataSetFromMatrix(round(m), cd, ~ condition + condition:rep + condition:window)
+  # replicates nested within condition; with unequal replicate numbers some condition:rep columns are all zero and
+  # are dropped (DESeq2 vignette, "individuals nested within groups")
+  mm <- model.matrix(~ condition + condition:rep + condition:window, cd)
+  mm <- mm[, colSums(abs(mm)) > 0, drop = FALSE]
+  dds <- DESeqDataSetFromMatrix(round(m), cd, ~ condition + window)
   sizeFactors(dds) <- c(sf, sf)
-  r <- results(DESeq(dds, quiet = TRUE), contrast = list("conditioncase.windowB", "conditioncontrol.windowB"))
+  dds <- DESeq(dds, full = mm, quiet = TRUE)
+  rn <- resultsNames(dds)
+  case_b <- rn[grepl("conditioncase", rn) & grepl("windowB", rn)]
+  ctrl_b <- rn[grepl("conditioncontrol", rn) & grepl("windowB", rn)]
+  r <- results(dds, contrast = list(case_b, ctrl_b))
   res[[paste0("deseq_L2FC_", nm)]] <<- -r$log2FoldChange   # change of A/B
   res[[paste0("padj_", nm)]] <<- r$padj
 }

@@ -36,7 +36,8 @@ conda activate compPASS
 On Apple Silicon, if conda cannot find a package for `osx-arm64`, create the environment under Rosetta:
 `CONDA_SUBDIR=osx-64 conda env create -f environment.yml`.
 
-A container is also provided: `docker run --rm -v $PWD:/data ghcr.io/gryderlab/compass:1.0 ...` (see `Dockerfile`).
+A container can be built from the `Dockerfile`: `docker build -t compass:1.0 .` (or converted to Apptainer with
+`apptainer build compass.sif docker-daemon://compass:1.0`).
 
 > `compPASS_env.yaml` (versions ≤ 0.0.5) was an exported Linux environment and cannot be solved on macOS.
 > Use `environment.yml`.
@@ -45,7 +46,10 @@ A container is also provided: `docker run --rm -v $PWD:/data ghcr.io/gryderlab/c
 
 ```bash
 bash tests/run_test.sh          # runs compPASS on a chr19 subset of L3.6pl DMSO vs enitociclib Pol II ChIP-seq
+python3 tests/check_test_output.py
 ```
+
+The test runs BAM input with RPM and with median-centering, bigWig input, and re-segmentation of the gene reference.
 
 ## Inputs
 
@@ -60,6 +64,30 @@ input/SAMPLE_NAME/SpikeIn/spike_map_summary         # optional; only for -m F (s
 
 `spike_map_summary` has one header line and one data line: `total_reads  human_reads  orthogonal_reads`.
 
+bigWig input (`-i bigwig`), for example nascent-RNA data or coverage tracks:
+
+```
+input/SAMPLE_NAME/SAMPLE_NAME.bw                    # unstranded coverage (ChIP-seq, CUT&RUN, CUT&Tag)
+input/SAMPLE_NAME/SAMPLE_NAME.plus.bw               # or strand-specific signal (PRO-seq, GRO-seq, TT-seq):
+input/SAMPLE_NAME/SAMPLE_NAME.minus.bw              #    plus- and minus-strand files
+```
+
+With strand-specific input the TSS, gene-body and post-TES windows use sense-strand signal; the upstream window uses
+sense signal (`BW_UPSTREAM=sense`) or sense plus divergent antisense signal (`BW_UPSTREAM=both`, closer to
+unstranded ChIP). Window sums are divided by the total signal in the bigWig (`BW_NORM=total`) or used as they are
+(`BW_NORM=none`, e.g. for spike-in-scaled tracks). Nascent-RNA data have a larger dynamic range than ChIP-seq;
+recalibrate the thresholds (below) from replicate tracks before interpreting class sizes.
+
+Other genomes or annotations: build a gene reference from any GTF and re-segment it:
+
+```bash
+python3 scripts/make_gene_reference_from_gtf.py --gtf annotation.gtf.gz --out references/my_genes.tsv
+bash scripts/run_compPASS_pipeline.sh -A ctrl -B treated -g references/my_genes.tsv -r T
+```
+
+One transcript is used per gene (MANE Select, else Ensembl canonical, else the longest basic transcript); genes
+< 2 kb are dropped by default (`--min-length`). Window positions are set in `compass_config_file.sh`.
+
 ## Running
 
 Two conditions, one library each:
@@ -72,7 +100,8 @@ bash scripts/run_compPASS_pipeline.sh -A DMSO_sample -B treated_sample -n DMSO,t
 |---|---|---|
 | `-A`, `-B` | control and treated sample folder names | required |
 | `-n` | display names `control,treated` | `sample_a,sample_b` |
-| `-m` | `T` = RPM normalization; `F` = spike-in (reference-adjusted RPM) | `T` |
+| `-m` | `T` = RPM; `F` = spike-in (reference-adjusted RPM); `M` = RPM, then median-centering of total gene-proximal Pol II | `T` |
+| `-i` | input type: `bam` or `bigwig` | `bam` |
 | `-g` | gene reference (tab-separated: chr, start, end, strand, gene, overlap flag) | hg38 RefSeq genes ≥ 2 kb |
 | `-r` | `T` = rebuild the four windows from the gene reference | `F` |
 | `-p` | `T`/`F` draw metagene profiles (needs deepTools) | `T` |
@@ -87,7 +116,17 @@ bash scripts/run_compPASS_replicates.sh -s samples.tsv -o my_replicate_run
 where `samples.tsv` has columns `sample`, `condition` (`control` or `case`) and `bam`. Replicate mode classifies the
 pooled data and then tests every criterion with DESeq2. Window changes use `~ condition`. Ratio changes use the
 interaction `~ condition + condition:replicate + condition:window`. Each gene therefore receives adjusted P values
-and a `stat_supported` flag.
+and a `stat_supported` flag. Every matched replicate pair (replicate *k* of each condition) and every
+replicate-vs-replicate pair within a condition is also classified on its own. The within-condition comparisons are null
+comparisons, so the percentage of genes they assign to a class is an empirical false-positive rate for your data
+and thresholds.
+
+### Normalization
+
+RPM normalization makes Gain and Loss relative: if a perturbation changes Pol II globally, RPM hides it, and
+median-centering (`-m M`) assumes it does not happen. Every run reports the global median log2 change of total
+gene-proximal Pol II (`*_comp_pol2_normalization.tsv`). Use spike-in normalization (`-m F`) to detect global
+changes. Ratio-based classes do not depend on sample-wide scaling.
 
 ### Thresholds
 
@@ -111,7 +150,11 @@ such as nascent-RNA data or CUT&Tag.
   K, N, fold enrichment, P and Benjamini–Hochberg q (all classes × sets tested).
 - Plots: window and ratio scatterplots, radar plot, bar plots, donut plot, total-Pol II plots, cumulative distributions,
   and metagene profiles.
-- Replicate mode: `*_replicate_statistics.tsv` (DESeq2 log2FC and padj for each window, ratio and total; `stat_supported`).
+- `*_comp_pol2_normalization.tsv`: normalization mode and global median shift.
+- Replicate mode: `*_replicate_statistics.tsv` (DESeq2 log2FC and padj for each window, ratio and total; `stat_supported`);
+  `replicate_runs_summary.tsv` (per-pair and null runs: % shifted, class composition); `replicate_class_concordance.tsv`
+  (per class: genes called in each pair, mean Jaccard); `replicate_gene_support.tsv` (per gene: class in each pair and
+  number of pairs agreeing with the pooled class).
 
 ## Citation
 
