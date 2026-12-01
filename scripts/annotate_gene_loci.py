@@ -21,6 +21,11 @@ overlap each window on the same (sense) and on the opposite (antisense) strand, 
   dist_upstream_gene       bp from the start of the promoter window to the nearest other gene upstream (0 = overlapping)
   dist_downstream_gene     bp from the end of the TESR window to the nearest other gene downstream (0 = overlapping)
   overlapping_genes        names of the other genes that overlap any window (at most 10)
+  With --mane (NCBI MANE summary file, e.g. references/MANE.GRCh38.v1.5.summary.txt.gz):
+  mane_tss_match / mane_tes_match  Y if the gene's TSS / TES lies within --mane-tss-bp / --mane-tes-bp (300 / 1000 bp)
+                           of the MANE Select transcript of the same symbol (N if no MANE Select transcript)
+  annotation_mismatch      Y unless both match (genes without well-supported TSS/TES annotation); with -x it combines
+                           with the overlap flags, e.g. -x any,annotation_mismatch (isolated genes with MANE-concordant ends)
 
 "Other genes" come from an annotation (default: the compPASS all-length RefSeq reference gene_coord_hg38.tsv).
 A gene never counts against itself (same symbol). Small RNAs that are processed from host-gene introns rather than
@@ -143,6 +148,9 @@ def main():
     ap.add_argument("--min-length", type=int, default=200, help="ignore annotated genes shorter than this (bp)")
     ap.add_argument("--keep-small-rna", action="store_true", help="do not ignore miRNA/snoRNA/scaRNA genes")
     ap.add_argument("--bidir-bp", type=int, default=1000, help="head-to-head distance for bidirectional promoters")
+    ap.add_argument("--mane", default="", help="NCBI MANE summary file (optional): adds MANE Select TSS/TES concordance flags")
+    ap.add_argument("--mane-tss-bp", type=int, default=300)
+    ap.add_argument("--mane-tes-bp", type=int, default=1000)
     a = ap.parse_args()
 
     seg, ndup = read_segments(a.segments)
@@ -204,6 +212,24 @@ def main():
         r["overlapping_genes"] = ";".join(sorted(names)[:10])
         rows.append(r)
     out = pd.DataFrame(rows)
+    if a.mane:
+        m = pd.read_csv(a.mane, sep="\t")
+        m = m[m.MANE_status == "MANE Select"].copy()
+        def nc2chr(x):
+            n = str(x).split(".")[0].replace("NC_0000", "").lstrip("0")
+            return {"23": "chrX", "24": "chrY"}.get(n, "chr" + n)
+        m["chr"] = m.GRCh38_chr.map(nc2chr)
+        m["m_tss"] = np.where(m.chr_strand == "+", m.chr_start - 1, m.chr_end)
+        m["m_tes"] = np.where(m.chr_strand == "+", m.chr_end, m.chr_start - 1)
+        m = m.drop_duplicates(["symbol", "chr"])
+        sym = out.GeneID.str.split("|").str[0]
+        j = pd.DataFrame({"symbol": sym, "chr": out.chr}).merge(m[["symbol", "chr", "m_tss", "m_tes"]], on=["symbol", "chr"], how="left")
+        tss_ok = (j.m_tss - out.tss).abs().values <= a.mane_tss_bp
+        tes_ok = (j.m_tes - out.tes).abs().values <= a.mane_tes_bp
+        out["mane_tss_match"] = np.where(tss_ok, "Y", "N"); out["mane_tes_match"] = np.where(tes_ok, "Y", "N")
+        out["annotation_mismatch"] = np.where(tss_ok & tes_ok, "N", "Y")
+        print(f" - MANE Select: {j.m_tss.notna().sum():,} genes with a MANE transcript; TSS and TES concordant for "
+              f"{(tss_ok & tes_ok).sum():,} ({100 * (tss_ok & tes_ok).mean():.1f}%)", file=sys.stderr)
     out.to_csv(a.out, sep="\t", index=False)
     n = len(out)
     def pct(col): return f"{(out[col] == 'Y').sum():,} ({100 * (out[col] == 'Y').mean():.1f}%)"

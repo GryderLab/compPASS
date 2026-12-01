@@ -59,6 +59,7 @@ NASCENT_DIVIDE=1               # with NASCENT_NORM=none, divide window sums by t
 # v2.0 overlapping / complex gene loci (-x). Locus flags (annotate_gene_loci.py) are added to every output table.
 # Other genes are taken from GENE_ANNOTATION (all-length RefSeq; a BED6 or GTF also works).
 GENE_ANNOTATION=$LOCATION"references/gene_coord_hg38.tsv"
+MANE_SUMMARY=$LOCATION"references/MANE.GRCh38.v1.5.summary.txt.gz"   # adds TSS/TES annotation-support flags (empty = skip)
 OVERLAP_EXCLUDE="${COMPASS_OVERLAP_EXCLUDE:-none}"   # none (flag only) | any | sense | antisense | comma-separated flag columns
 
 # exclude chromosome Y (T/F)

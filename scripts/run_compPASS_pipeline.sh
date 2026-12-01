@@ -423,7 +423,8 @@ else
     GENE_LOCI="$shortout/${LOCI_BASENAME}"
     if [[ ! -s "$GENE_LOCI" ]]; then
         echo " - Annotating overlapping loci for $(basename "$SEGMENTED") with $(basename "$GENE_ANNOTATION") ..."
-        python3 $SCRIPTSOURCE/annotate_gene_loci.py --segments "$SEGMENTED" --annotation "$GENE_ANNOTATION" --out "$GENE_LOCI" \
+        mane_arg=(); [[ -n "${MANE_SUMMARY:-}" && -f "${MANE_SUMMARY}" ]] && mane_arg=(--mane "$MANE_SUMMARY")
+        python3 $SCRIPTSOURCE/annotate_gene_loci.py --segments "$SEGMENTED" --annotation "$GENE_ANNOTATION" "${mane_arg[@]}" --out "$GENE_LOCI" \
             || { echo " - WARNING: locus annotation failed; continuing without locus flags"; GENE_LOCI=""; }
     fi
 fi

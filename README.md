@@ -127,6 +127,7 @@ all-length RefSeq reference `references/gene_coord_hg38.tsv`, ignoring miRNA/sno
 | `tss_density_100kb`, `tss_density_1Mb` | other gene TSSs within ±50 kb / ±500 kb (local gene density) |
 | `dist_upstream_gene`, `dist_downstream_gene` | distance from the upstream / post-TES window to the nearest other gene (0 = overlapping) |
 | `overlapping_genes` | names of the overlapping genes |
+| `mane_tss_match`, `mane_tes_match`, `annotation_mismatch` | TSS (±300 bp) / TES (±1 kb) agree with the MANE Select v1.5 transcript; `annotation_mismatch` = Y unless both agree (genes without well-supported ends) |
 
 In the hg38 reference, 44% of genes are isolated, 38% overlap another gene only on the opposite strand (mostly
 antisense lncRNAs, bidirectional partners and convergent neighbours) and 17% overlap another gene on the same strand.
@@ -136,6 +137,7 @@ locus composition of each class and the odds ratio for overlapping loci versus u
 `-x` removes genes before anything else is computed (global shift, low-Pol II filter, classification, enrichment
 universe), as if they were not in the reference: `-x any` (isolated genes only), `-x sense` (natural for stranded
 nascent data), `-x antisense`, or any comma-separated flag columns (e.g. `-x bidirectional_promoter,tss_in_sense_gene`).
+The most conservative universe, isolated genes whose TSS and TES match MANE Select, is `-x overlap_any,annotation_mismatch`.
 The excluded genes are listed in `*_comp_pol2_excluded_genes.txt`. Custom gene references get a locus table built
 automatically (`GENE_ANNOTATION` sets the other-gene annotation; BED6 and GTF are accepted).
 

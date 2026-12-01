@@ -30,5 +30,6 @@ bash "$HERE/../scripts/run_compPASS_pipeline.sh" -a nascent -n Ctrl,CDK9i -o tes
     -B "$T/CDK9i_chr19/CDK9i_chr19_dedup_QC_end_minus.bw,$T/CDK9i_chr19/CDK9i_chr19_dedup_QC_end_plus.bw"
 bash "$HERE/../scripts/run_compPASS_pipeline.sh" -A DMSO_chr19 -B CDK9i_chr19 -n DMSO,CDK9i -o test_exclude_any -p F -x any
 python3 "$HERE/../scripts/annotate_gene_loci.py" --segments "$HERE/../references/gene_2K_coord_hg38_segments.bed" \
-    --annotation "$HERE/../references/gene_coord_hg38.tsv" --out "$HERE/output/loci_rebuilt.tsv"
+    --annotation "$HERE/../references/gene_coord_hg38.tsv" --mane "$HERE/../references/MANE.GRCh38.v1.5.summary.txt.gz" \
+    --out "$HERE/output/loci_rebuilt.tsv"
 cmp "$HERE/output/loci_rebuilt.tsv" "$HERE/../references/gene_2K_coord_hg38_loci.tsv" && echo "locus table rebuilt identically"
