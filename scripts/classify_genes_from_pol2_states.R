@@ -395,6 +395,39 @@ final.ratios <- pol2ratios[, c("GeneID","GeneLength",
                                 "Delta_TotPol2", "L2FC_TotPol2",
                                 "ratioclass", "criteria_met", "ambiguous")]
 
+# v2.0: locus flags for overlapping/complex gene loci (annotate_gene_loci.py; GENE_LOCI)
+gene_loci <- Sys.getenv("GENE_LOCI", "")
+loci <- NULL
+if (gene_loci != "" && file.exists(gene_loci)) {
+  loci <- read.delim(gene_loci, stringsAsFactors = FALSE, check.names = FALSE)
+  loci <- loci[, setdiff(colnames(loci), c("chr", "strand"))]
+  compact <- c("GeneID", "locus_class", "overlap_any", "overlap_sense", "overlap_antisense",
+               "bidirectional_promoter", "tss_in_sense_gene", "tss_density_100kb", "overlapping_genes")
+  final.ratios <- merge(final.ratios, loci[, intersect(compact, colnames(loci))], by = "GeneID", all.x = TRUE, sort = FALSE)
+  final.ratios <- final.ratios[match(pol2ratios$GeneID, final.ratios$GeneID), ]
+  pol2ratios <- merge(pol2ratios, loci, by = "GeneID", all.x = TRUE, sort = FALSE)
+  pol2ratios <- pol2ratios[match(final.ratios$GeneID, pol2ratios$GeneID), ]
+  # class composition by locus type, and enrichment of overlapping loci in each class vs unshifted genes
+  lc <- ifelse(is.na(pol2ratios$locus_class), "unknown", pol2ratios$locus_class)
+  ov <- pol2ratios$overlap_any %in% "Y"; ovs <- pol2ratios$overlap_sense %in% "Y"
+  ref <- pol2ratios$ratioclass == "None"
+  rows <- list()
+  for (cl in c(main.classes, "None")) {
+    inc <- pol2ratios$ratioclass == cl
+    n <- sum(inc)
+    ft <- if (cl != "None" && n > 0) fisher.test(matrix(c(sum(inc & ov), sum(inc & !ov), sum(ref & ov), sum(ref & !ov)), 2)) else NULL
+    rows[[cl]] <- data.frame(class = cl, n = n,
+                             isolated = sum(inc & lc == "isolated"), antisense_only = sum(inc & lc == "antisense_only"),
+                             sense_overlap = sum(inc & lc == "sense_overlap"),
+                             pct_overlap_any = round(100 * mean(ov[inc]), 1), pct_overlap_sense = round(100 * mean(ovs[inc]), 1),
+                             OR_overlap_any_vs_None = if (is.null(ft)) NA else signif(unname(ft$estimate), 3),
+                             p_overlap_any_vs_None = if (is.null(ft)) NA else signif(ft$p.value, 3))
+  }
+  locus.tb <- do.call(rbind, rows)
+  write.table(locus.tb, paste0(project_dir, "/", curname, "_class_by_locus.tsv"), sep = "\t", row.names = FALSE, quote = FALSE)
+  cat(" - Locus flags added; class composition by locus written to ", curname, "_class_by_locus.tsv\n", sep = "")
+}
+
 ## ---- robust write checks ----
 # ensure project dir and gene-lists dir exist
 if (!dir.exists(project_dir)) {
@@ -477,6 +510,9 @@ ggsave(filename = paste0(project_dir, "/", curname, "_barplot_logscaled.pdf"),
 generef <- Sys.getenv("GENEREF")
 if (generef == "") generef <- file.path(dirname(normalizePath(script_source)), "references", "gene_2K_coord_hg38.tsv")
 total.genelist <- (read.table(generef, sep = "\t", header = TRUE))[, 5]
+# v2.0: genes removed with OVERLAP_EXCLUDE are not counted as depleted
+excl_file <- sub("\\.tsv$", "_excluded_genes.txt", path_to_ratio_table)
+if (file.exists(excl_file)) total.genelist <- setdiff(total.genelist, sub("\\|.*$", "", readLines(excl_file)))
 
 
 ### Donut Plot
@@ -555,8 +591,18 @@ cat(
   paste0("Overall Gain Genes: ", sum(pol2ratios$ratioclass == "Gain"), "\n"),
   paste0("Overall Loss Genes: ", sum(pol2ratios$ratioclass == "Loss"), "\n"),
   paste0("Genes meeting more than one ratio class (resolved by tie-break): ", sum(pol2ratios$ambiguous), "\n"),
+  paste0("Assay: ", Sys.getenv("ASSAY", "chip"), "\n"),
+  paste0("Overlapping-locus exclusion (-x): ", Sys.getenv("OVERLAP_EXCLUDE", "none"), "\n"),
   file = outfile
 )
+if (!is.null(loci)) {
+  ov <- pol2ratios$overlap_any %in% "Y"; ovs <- pol2ratios$overlap_sense %in% "Y"; sh <- pol2ratios$ratioclass != "None"
+  cat(paste0("Considered genes at overlapping loci (any window overlaps another gene, either strand): ", sum(ov),
+             " (", round(100 * mean(ov), 1), "%); same strand: ", sum(ovs), " (", round(100 * mean(ovs), 1), "%)\n"),
+      paste0("Shifted genes at overlapping loci: ", sum(ov & sh), " of ", sum(sh), " (", round(100 * mean(ov[sh]), 1),
+             "%); unshifted: ", round(100 * mean(ov[!sh]), 1), "%\n"),
+      file = outfile, append = TRUE, sep = "")
+}
 
 
 

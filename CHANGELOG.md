@@ -1,5 +1,33 @@
 # Changelog
 
+## 2.0.0
+
+New
+- Nascent RNA mode (`-a nascent`): strand-specific nascent RNA (ChRO-seq, PRO-seq, GRO-seq, TT-seq) read directly
+  from forward/reverse bigWigs. Sample folders are searched for one forward and one reverse track (proseq2.0/ChRO-seq
+  `*_plus.bw`/`*_minus.bw`, `*_pl`/`*_mn`, `*_fwd`/`*_rev`, `.F`/`.R` ...; raw tracks preferred over `*rpm*`), or the two
+  files are given as `-A PLUS.bw,MINUS.bw`. Sense strand for the TSS, gene-body and post-TES windows; sense +
+  divergent antisense for the upstream window (`NASCENT_UPSTREAM`). Automatic strand-orientation check and swap
+  (`NASCENT_STRAND`), reported in `*_nascent_qc.tsv`. Reads per million from exact totals excluding chrM.
+- Overlapping / complex loci: `annotate_gene_loci.py` flags, for every gene, other genes overlapping each window
+  (sense/antisense), bidirectional promoters, TSSs inside other genes, tandem/convergent downstream genes, local gene
+  density and distances to neighbouring genes (shipped for hg38: `references/gene_2K_coord_hg38_loci.tsv`; built
+  automatically for custom references). Flags are added to the output tables; `*_class_by_locus.tsv` gives the locus
+  composition of each class. `-x any|sense|antisense|<flags>` removes flagged genes before the analysis.
+- `-d` sets the data folder on the command line.
+- Replicate mode: `SPIKE_COUNTS` (file `sample<TAB>spike_reads`) uses spike-in read counts as library sizes
+  (previously the separate, uncommitted `run_compPASS_replicates_spikein.sh`, which is kept as a wrapper).
+- Tests: nascent mode on L3.6pl Ctrl vs CDK9i PRO-seq (chr19:1-20 Mb), swapped-strand input, `-x any`, locus-table rebuild.
+
+Changed
+- bigWig normalization uses exact totals (sum over all intervals); v1.0 used the header `sumData`, a zoom-level
+  approximation (1-5% off for coverage tracks). Affects total-change classes for bigWig input only marginally.
+- RPM scale factors are no longer rounded to three decimals (1e6/30 M reads = 0.0333 was rounded to 0.033, a sample-
+  specific error of up to ~3%). On the test data, classes are identical and total log2 changes differ by <= 0.001.
+  `COMPASS_LEGACY_ROUNDING=T` reproduces v1.0.
+- The Pol II table (step 4b) is always rebuilt, so a change of normalization or `-x` is never mixed with an older table.
+- Donut plot: genes removed with `-x` are not counted as depleted.
+
 ## 1.0.0 (revision)
 
 Installation and portability

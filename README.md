@@ -64,7 +64,7 @@ input/SAMPLE_NAME/SpikeIn/spike_map_summary         # optional; only for -m F (s
 
 `spike_map_summary` has one header line and one data line: `total_reads  human_reads  orthogonal_reads`.
 
-bigWig input (`-i bigwig`), for example nascent-RNA data or coverage tracks:
+bigWig input (`-i bigwig`), for coverage tracks (for nascent RNA, use `-a nascent`, below):
 
 ```
 input/SAMPLE_NAME/SAMPLE_NAME.bw                    # unstranded coverage (ChIP-seq, CUT&RUN, CUT&Tag)
@@ -77,6 +77,67 @@ sense signal (`BW_UPSTREAM=sense`) or sense plus divergent antisense signal (`BW
 unstranded ChIP). Window sums are divided by the total signal in the bigWig (`BW_NORM=total`) or used as they are
 (`BW_NORM=none`, e.g. for spike-in-scaled tracks). Nascent-RNA data have a larger dynamic range than ChIP-seq;
 recalibrate the thresholds (below) from replicate tracks before interpreting class sizes.
+
+### Nascent RNA mode (v2.0; `-a nascent`)
+
+compPASS can read strand-specific nascent RNA data (ChRO-seq, PRO-seq, GRO-seq, TT-seq) directly from the forward
+(plus) and reverse (minus) bigWigs that nascent-RNA pipelines write, for example the proseq2.0 / ChRO-seq pipeline:
+
+```
+ChRO_seq/hg38/DATA/SAMPLE/SAMPLE_dedup_QC_end_plus.bw    # 3'-end counts, plus-strand RNA
+ChRO_seq/hg38/DATA/SAMPLE/SAMPLE_dedup_QC_end_minus.bw   # minus-strand RNA (negative values are fine)
+```
+
+```bash
+# sample folders (one forward and one reverse bigWig in each; *_plus/*_minus, *_pl/*_mn, *_fwd/*_rev, .F/.R ... are recognized)
+bash scripts/run_compPASS_pipeline.sh -a nascent -d /path/to/ChRO_seq/hg38/DATA \
+     -A L36PL_Ctrl_rep1_PRO_GSE271735 -B L36PL_CDK9i_rep1_PRO_GSE271735 -n Ctrl,CDK9i -o L36pl_PROseq_CDK9i
+# or the files themselves
+bash scripts/run_compPASS_pipeline.sh -a nascent -A ctrl_plus.bw,ctrl_minus.bw -B case_plus.bw,case_minus.bw -n Ctrl,Case
+```
+
+- The TSS, gene-body and post-TES windows use sense-strand signal. The upstream window uses sense + divergent
+  antisense signal (`NASCENT_UPSTREAM=both`, all Pol II upstream of the TSS, as in Pol II ChIP); `sense` or
+  `antisense` are alternatives.
+- Strand orientation is checked: the forward file must hold plus-strand RNA, i.e. most gene-body signal must be on the
+  gene's strand. With `NASCENT_STRAND=auto` (default) the files are swapped if the sense fraction is below 0.5 (for
+  example read-strand PRO-seq tracks that were not reverse-complemented). The sense fraction and the decision are
+  written to `*_nascent_qc.tsv`.
+- Normalization: reads per million, from the exact total of each pair of 3'-end count tracks, leaving out chrM
+  (`NASCENT_EXCLUDE_CHROMS`). Tracks that are already scaled (e.g. spike-in): `NASCENT_NORM=none`. `-m M`
+  (median-centering) works as for ChIP.
+- Raw count tracks are preferred over `*rpm*` tracks when a folder holds both.
+- Nascent RNA has a different dynamic range from Pol II ChIP-seq; the default thresholds are ChIP-derived.
+  Recalibrate from replicate tracks before comparing class sizes with ChIP-based runs.
+
+### Overlapping and complex gene loci (v2.0; `-x`)
+
+Every run now reports, for each gene, whether its four windows overlap other annotated genes, and the local gene
+density (`references/gene_2K_coord_hg38_loci.tsv`, made by `scripts/annotate_gene_loci.py`; other genes come from the
+all-length RefSeq reference `references/gene_coord_hg38.tsv`, ignoring miRNA/snoRNA/scaRNA genes and genes < 200 bp):
+
+| Column | Meaning |
+|---|---|
+| `ov_<promoter/tssr/genebody/tesr>_<sense/antisense>` | number of other genes overlapping that window on the same / opposite strand |
+| `overlap_sense`, `overlap_antisense`, `overlap_any` | any window overlaps another gene on the same strand / opposite strand / either |
+| `locus_class` | `isolated`, `antisense_only` or `sense_overlap` |
+| `bidirectional_promoter` (+ `bidirectional_partner`) | an opposite-strand gene starts within 1 kb upstream (head-to-head pair) |
+| `tss_in_sense_gene`, `tss_in_antisense_gene` | the TSS lies inside another gene (nested / intragenic TSS) |
+| `tandem_downstream`, `convergent_downstream` | a same-strand / opposite-strand gene overlaps the post-TES window |
+| `tss_density_100kb`, `tss_density_1Mb` | other gene TSSs within ±50 kb / ±500 kb (local gene density) |
+| `dist_upstream_gene`, `dist_downstream_gene` | distance from the upstream / post-TES window to the nearest other gene (0 = overlapping) |
+| `overlapping_genes` | names of the overlapping genes |
+
+In the hg38 reference, 44% of genes are isolated, 38% overlap another gene only on the opposite strand (mostly
+antisense lncRNAs, bidirectional partners and convergent neighbours) and 17% overlap another gene on the same strand.
+The compact flags are added to `*_pol2_ratio_tb.tsv`, all flags to `full_table_*`, and `*_class_by_locus.tsv` gives the
+locus composition of each class and the odds ratio for overlapping loci versus unshifted genes.
+
+`-x` removes genes before anything else is computed (global shift, low-Pol II filter, classification, enrichment
+universe), as if they were not in the reference: `-x any` (isolated genes only), `-x sense` (natural for stranded
+nascent data), `-x antisense`, or any comma-separated flag columns (e.g. `-x bidirectional_promoter,tss_in_sense_gene`).
+The excluded genes are listed in `*_comp_pol2_excluded_genes.txt`. Custom gene references get a locus table built
+automatically (`GENE_ANNOTATION` sets the other-gene annotation; BED6 and GTF are accepted).
 
 Other genomes or annotations: build a gene reference from any GTF and re-segment it:
 
@@ -106,6 +167,9 @@ bash scripts/run_compPASS_pipeline.sh -A DMSO_sample -B treated_sample -n DMSO,t
 | `-r` | `T` = rebuild the four windows from the gene reference | `F` |
 | `-p` | `T`/`F` draw metagene profiles (needs deepTools) | `T` |
 | `-o` | output folder name | `results` |
+| `-a` | assay: `chip` or `nascent` (forward/reverse nascent RNA bigWigs) | `chip` |
+| `-x` | exclude genes at overlapping loci: `none`, `any`, `sense`, `antisense`, or flag columns | `none` |
+| `-d` | folder holding the sample folders (overrides `DATASOURCE`) | `input/` |
 
 Biological replicates (recommended; ≥ 2 per condition):
 
@@ -151,6 +215,8 @@ such as nascent-RNA data or CUT&Tag.
 - Plots: window and ratio scatterplots, radar plot, bar plots, donut plot, total-Pol II plots, cumulative distributions,
   and metagene profiles.
 - `*_comp_pol2_normalization.tsv`: normalization mode and global median shift.
+- v2.0: locus flags in the ratio tables, `*_class_by_locus.tsv`, `*_comp_pol2_excluded_genes.txt` (with `-x`),
+  `*_nascent_qc.tsv` (nascent mode: totals, gene-body sense fraction, strand decision) or `*_bigwig_qc.tsv`.
 - Replicate mode: `*_replicate_statistics.tsv` (DESeq2 log2FC and padj for each window, ratio and total; `stat_supported`);
   `replicate_runs_summary.tsv` (per-pair and null runs: % shifted, class composition); `replicate_class_concordance.tsv`
   (per class: genes called in each pair, mean Jaccard, null-to-matched ratio as a false-discovery estimate); `replicate_gene_support.tsv` (per gene: class in each pair and
@@ -161,6 +227,6 @@ such as nascent-RNA data or CUT&Tag.
 Asante Y, Gryder BE. Rare RNA Polymerase II occupancy-shift patterns mark the cancer-driving genes most affected by
 epigenetic perturbation. (2026). Code archived at Zenodo, DOI: [to be assigned].
 
-## Changes in v1.0
+## Changes
 
-See `CHANGELOG.md`.
+See `CHANGELOG.md` (v2.0, v1.0) and `docs/differences_compPASS_v0.0.5_vs_v1.0.md`.

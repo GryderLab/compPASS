@@ -62,7 +62,13 @@ if (length(prescan_readcounts) < 2) {
   scalefactors <- c(1, 1)
 } else {
   readcounts <- as.numeric(prescan_readcounts)
-  scalefactors <- round(1000000 / readcounts, 3)
+  # v2.0: scale factors are no longer rounded to 3 decimals (with 30 M reads, 1e6/reads = 0.0333 was rounded to
+  # 0.033, a 1% error that differs between samples). COMPASS_LEGACY_ROUNDING=T reproduces v1.0.
+  if (toupper(Sys.getenv("COMPASS_LEGACY_ROUNDING", "F")) %in% c("T", "TRUE")) {
+    scalefactors <- round(1000000 / readcounts, 3)
+  } else {
+    scalefactors <- 1000000 / readcounts
+  }
 }
 
 
@@ -85,6 +91,34 @@ if (length(dup_names) > 0) {
   blk_start <- ave(input.tb[, 2], block_id, FUN = min)
   input.tb[is_dup, GENAMELOC] <- paste0(input.tb[is_dup, GENAMELOC], "|", input.tb[is_dup, 1], ":", blk_start[is_dup])
   cat(" - ", length(unique(dup_names)), " gene symbols occur at more than one locus; suffixed with |chr:start\n", sep = "")
+}
+
+# v2.0: optional exclusion of genes at overlapping/complex loci (OVERLAP_EXCLUDE, pipeline option -x), using the
+# per-gene locus flags from annotate_gene_loci.py (GENE_LOCI). Excluded genes are removed before anything else is
+# computed (global shift, low-Pol II filter, classification, enrichment universe), as if they were not in the reference.
+overlap_exclude <- Sys.getenv("OVERLAP_EXCLUDE", "none")
+gene_loci <- Sys.getenv("GENE_LOCI", "")
+if (!(overlap_exclude %in% c("", "none")) ) {
+  if (gene_loci == "" || !file.exists(gene_loci)) stop("OVERLAP_EXCLUDE is set but the gene locus table (GENE_LOCI) is missing")
+  loci <- read.delim(gene_loci, stringsAsFactors = FALSE, check.names = FALSE)
+  flags <- switch(overlap_exclude,
+                  any = "overlap_any", sense = "overlap_sense", antisense = "overlap_antisense",
+                  trimws(unlist(strsplit(overlap_exclude, ","))))
+  missing_flags <- setdiff(flags, colnames(loci))
+  if (length(missing_flags) > 0) stop("unknown locus flag(s) in OVERLAP_EXCLUDE: ", paste(missing_flags, collapse = ", "))
+  flagged <- rep(FALSE, nrow(loci))
+  for (f in flags) {
+    v <- loci[[f]]
+    flagged <- flagged | (if (is.numeric(v)) v > 0 else v %in% c("Y", "TRUE", "T"))
+  }
+  excl <- loci$GeneID[flagged]
+  drop_rows <- input.tb[, GENAMELOC] %in% excl
+  n_drop <- length(unique(input.tb[drop_rows, GENAMELOC]))
+  input.tb <- input.tb[!drop_rows, ]
+  block_id <- rep(seq_len(nrow(input.tb) / NUMREGIONS), each = NUMREGIONS)
+  writeLines(sort(excl), paste0(sub("\\.tsv$", "", output_name), "_excluded_genes.txt"))
+  cat(" - Excluded ", n_drop, " genes at overlapping loci (OVERLAP_EXCLUDE=", overlap_exclude, "; flags: ",
+      paste(flags, collapse = ","), ")\n", sep = "")
 }
 
 if (dim(input.tb)[1] %% NUMREGIONS != 0) {

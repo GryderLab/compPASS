@@ -23,6 +23,9 @@ function usage {
     echo -e "   [ -n sample_names ]  \\" # sampleA_name,sampleB_name (comma separated)
     echo -e "   [ -m normalization ] \\" # T = RPM (default), F = spike-in RRPM, M = RPM + median-centering
     echo -e "   [ -i input_type   ]  \\" # bam (default) or bigwig
+    echo -e "   [ -a assay        ]  \\" # chip (default) or nascent (forward/reverse nascent RNA bigWigs)
+    echo -e "   [ -x exclude_overlaps ] \\" # none (default) | any | sense | antisense | flag list
+    echo -e "   [ -d data_folder  ]  \\" # folder holding one sub-folder per sample (overrides DATASOURCE)
     echo -e "   [ -r resegment    ]  \\" # TRUE or FALSE (uses updated compass_config_file.sh to make new segments)
     echo -e "   [ -o output_dir   ]  \\" # default: creates a folder named "results"
     echo -e "   [ -p profiles     ]  \\" # T or F, draw metagene profile plots with deeptools (default T)
@@ -51,6 +54,15 @@ function help {
     echo " [ -i|--input_type    ] : bam (default) or bigwig. bigwig: SAMPLE/SAMPLE.bw (unstranded) or SAMPLE/SAMPLE.plus.bw +"
     echo "                          SAMPLE/SAMPLE.minus.bw (strand-specific nascent RNA). See BW_UPSTREAM / BW_NORM in compass_config_file.sh."
     echo " [ -p|--profiles      ] : T (default) or F. Draw metagene profile plots (requires deepTools)."
+    echo " [ -a|--assay         ] : chip (default) or nascent. nascent: strand-specific nascent RNA (ChRO-seq, PRO-seq, GRO-seq,"
+    echo "                          TT-seq) from forward/plus and reverse/minus bigWigs. -A/-B are sample folders holding the two"
+    echo "                          bigWigs (e.g. proseq2.0 SAMPLE_dedup_QC_end_plus.bw / _minus.bw), or PLUS.bw,MINUS.bw paths."
+    echo "                          TSS, gene-body and post-TES windows use the sense strand; the upstream window uses sense +"
+    echo "                          divergent signal (NASCENT_UPSTREAM). Strand orientation is checked automatically (NASCENT_STRAND)."
+    echo " [ -x|--exclude_overlaps ] : none (default: flag only), any, sense, antisense, or comma-separated flag columns of the"
+    echo "                          locus table (e.g. bidirectional_promoter,tss_in_sense_gene). Removes genes at overlapping loci"
+    echo "                          before normalization diagnostics, filtering and classification. Locus flags are always reported."
+    echo " [ -d|--data_folder   ] : folder with one sub-folder per sample (overrides DATASOURCE / COMPASS_DATASOURCE)."
     echo " [ -r|--resegment     ] : Set to T to resegment gene reference into regions of interest. Defaults to F."
     echo " [ -o|--output_dir    ] : Specify the name of the folder where results go in your designated output folder. Defaults to results."
     echo " [ -v|--version       ] : Displays the version."
@@ -59,7 +71,7 @@ function help {
 }
 
 function version {
-    echo "version 1.0.0"
+    echo "version 2.0.0"
     exit;
 }
 
@@ -77,6 +89,9 @@ for arg in "$@"; do
       "--output_dir")    set -- "$@" "-o" ;;
       "--profiles")      set -- "$@" "-p" ;;
       "--input_type")    set -- "$@" "-i" ;;
+      "--assay")         set -- "$@" "-a" ;;
+      "--exclude_overlaps") set -- "$@" "-x" ;;
+      "--data_folder")   set -- "$@" "-d" ;;
       "--version")       set -- "$@" "-v" ;;
       "--help")          set -- "$@" "-h" ;;
        *)                set -- "$@" "$arg"
@@ -95,9 +110,11 @@ m="T"
 o="results"
 p="T"
 i="bam"
+a="$ASSAY"
+x="$OVERLAP_EXCLUDE"
 
 
-while getopts ":A:B:g:n:m:r:o:p:i:vh" OPT
+while getopts ":A:B:g:n:m:r:o:p:i:a:x:d:vh" OPT
 do
     case $OPT in
   A) A=$OPTARG;;
@@ -109,6 +126,9 @@ do
   o) o=$OPTARG;;
   p) p=$OPTARG;;
   i) i=$OPTARG;;
+  a) a=$OPTARG;;
+  x) x=$OPTARG;;
+  d) DATASOURCE=$OPTARG;;
   v) version  ;;
   h) help     ;;
   \?)
@@ -150,6 +170,20 @@ if [[ $input_type != "bam" && $input_type != "bigwig" ]]; then
     echo "Input type must be bam or bigwig. Exiting."; exit 1
 fi
 
+# v2.0: assay (-a chip | nascent)
+assay=$(echo "$a" | tr '[:upper:]' '[:lower:]')
+case $assay in
+    chip|chipseq|chip-seq|hichip|pol2) assay="chip";;
+    nascent|nascent_rna|chro|chro-seq|chroseq|pro|pro-seq|proseq|gro|gro-seq|ttseq|tt-seq) assay="nascent";;
+    *) echo "Assay (-a) must be chip or nascent. Exiting."; exit 1;;
+esac
+[[ $assay == "nascent" ]] && input_type="bigwig"   # nascent mode always reads forward/reverse bigWigs
+ASSAY=$assay; export ASSAY
+
+# v2.0: overlapping-locus exclusion (-x)
+OVERLAP_EXCLUDE="$x"; [[ -z "$OVERLAP_EXCLUDE" ]] && OVERLAP_EXCLUDE="none"
+export OVERLAP_EXCLUDE
+
 n1=$(echo "${n}" | cut -d "," -f 1)
 n2=$(echo "${n}" | cut -d "," -f 2)
 remake_segments="$r"
@@ -163,7 +197,53 @@ function find_bigwig {
     fi
 }
 
-if [[ $input_type == "bigwig" ]]; then
+# v2.0 nascent mode: one forward and one reverse bigWig per sample
+#   -A FOLDER (a sample folder in DATASOURCE, or a path to a folder): found with NASCENT_PLUS/MINUS_PATTERNS
+#   -A PLUS.bw,MINUS.bw: the two files (paths, or relative to DATASOURCE)
+function pick_one {   # pick_one DIR PATTERN... -> one matching file; raw tracks preferred over *rpm* tracks
+    local d="$1"; shift
+    local hits=() raw=() f pat
+    for pat in "$@"; do for f in "$d"/$pat; do [[ -f "$f" ]] && hits+=("$f"); done; done
+    [[ ${#hits[@]} -eq 0 ]] && return
+    mapfile -t hits < <(printf '%s\n' "${hits[@]}" | sort -u)
+    for f in "${hits[@]}"; do [[ "$(basename "$f" | tr '[:upper:]' '[:lower:]')" != *rpm* ]] && raw+=("$f"); done
+    [[ ${#raw[@]} -gt 0 ]] && hits=("${raw[@]}")
+    if [[ ${#hits[@]} -gt 1 ]]; then
+        echo "AMBIGUOUS:$(printf '%s;' "${hits[@]}")"; return
+    fi
+    realpath "${hits[0]}"
+}
+function find_stranded_pair {
+    local spec="$1" pl mn d
+    if [[ "$spec" == *,* ]]; then
+        pl="${spec%%,*}"; mn="${spec#*,}"
+        [[ -f "$pl" ]] || pl="$DATASOURCE/$pl"; [[ -f "$mn" ]] || mn="$DATASOURCE/$mn"
+        [[ -f "$pl" && -f "$mn" ]] && echo "$(realpath "$pl"),$(realpath "$mn")"
+        return
+    fi
+    if [[ -d "$spec" ]]; then d="$spec"; else d="$DATASOURCE/$spec"; fi
+    [[ -d "$d" ]] || return
+    pl=$(pick_one "$d" $NASCENT_PLUS_PATTERNS); mn=$(pick_one "$d" $NASCENT_MINUS_PATTERNS)
+    if [[ "$pl" == AMBIGUOUS:* || "$mn" == AMBIGUOUS:* ]]; then
+        echo "ERROR: more than one forward or reverse bigWig in $d (${pl#AMBIGUOUS:} ${mn#AMBIGUOUS:}); give -A PLUS.bw,MINUS.bw" >&2
+        return
+    fi
+    [[ -n "$pl" && -n "$mn" ]] && echo "$pl,$mn"
+}
+
+if [[ $assay == "nascent" ]]; then
+    src_bw1=$(find_stranded_pair "$A"); src_bw2=$(find_stranded_pair "$B")
+    if [[ -z "$src_bw1" || -z "$src_bw2" ]]; then
+        echo "Nascent RNA bigWigs not found for ${A} and/or ${B} (DATASOURCE=$DATASOURCE). Expected a sample folder with one"
+        echo "forward (e.g. *_plus.bw) and one reverse (*_minus.bw) bigWig, or -A PLUS.bw,MINUS.bw. Exiting."; exit 1
+    fi
+    echo " - Nascent RNA input (${n1}): ${src_bw1/,/ + }"
+    echo " - Nascent RNA input (${n2}): ${src_bw2/,/ + }"
+    if [[ $m == "F" ]]; then
+        echo "Spike-in mode (-m F) is not available for bigWig input; supply spike-in-scaled bigWigs with NASCENT_NORM=none. Exiting."; exit 1
+    fi
+    p="F"   # metagene profiles are drawn from BAM files
+elif [[ $input_type == "bigwig" ]]; then
     src_bw1=$(find_bigwig "$A"); src_bw2=$(find_bigwig "$B")
     if [[ -z "$src_bw1" || -z "$src_bw2" ]]; then
         echo "bigWig input not found (expected SAMPLE/SAMPLE.bw or SAMPLE/SAMPLE.plus.bw + .minus.bw). Exiting."; exit 1
@@ -233,10 +313,19 @@ echo ""
 echo "Step 3: Make annotated coverage map from segmented gene reference."
 
 coverage_file=${n1}"_vs_"${n2}"_gene_coverage.bed"
-if [[ $input_type == "bigwig" ]]; then
+if [[ $assay == "nascent" ]]; then
+    echo " - Summing nascent RNA signal in windows (upstream: ${NASCENT_UPSTREAM}; strand check: ${NASCENT_STRAND};"
+    echo "   normalization: ${NASCENT_NORM}, total excludes ${NASCENT_EXCLUDE_CHROMS:-nothing}) ..."
+    python3 $SCRIPTSOURCE/bigwig_window_signal.py --segments "$SEGMENTED" --samples "$src_bw1" "$src_bw2" \
+        --upstream "${NASCENT_UPSTREAM}" --strand "${NASCENT_STRAND}" --norm "${NASCENT_NORM}" --divide "${NASCENT_DIVIDE}" \
+        --exclude-chroms "${NASCENT_EXCLUDE_CHROMS}" --qc "$shortout/${n1}_vs_${n2}_nascent_qc.tsv" \
+        --out "$shortout/${coverage_file}" || exit 1
+    echo " - Coverage BED made from forward/reverse bigWigs (QC: ${n1}_vs_${n2}_nascent_qc.tsv)"
+elif [[ $input_type == "bigwig" ]]; then
     echo " - Summing bigWig signal in windows (upstream strand: ${BW_UPSTREAM}; normalization: ${BW_NORM}) ..."
     python3 $SCRIPTSOURCE/bigwig_window_signal.py --segments "$SEGMENTED" --samples "$src_bw1" "$src_bw2" \
-        --upstream "${BW_UPSTREAM}" --norm "${BW_NORM}" --divide "${BW_DIVIDE}" --out "$shortout/${coverage_file}" || exit 1
+        --upstream "${BW_UPSTREAM}" --norm "${BW_NORM}" --divide "${BW_DIVIDE}" --qc "$shortout/${n1}_vs_${n2}_bigwig_qc.tsv" \
+        --out "$shortout/${coverage_file}" || exit 1
     echo " - Coverage BED made from bigWigs"
 elif [[ ! -s "$shortout/${coverage_file}" ]]; then
         echo " - Reading from input BAMs, please be patient ..."
@@ -266,7 +355,11 @@ counts1=0
 counts2=0
 
 if [[ $input_type == "bigwig" ]]; then
-    echo "bigWig input: window values are already per-million (BW_NORM=${BW_NORM})."
+    if [[ $assay == "nascent" ]]; then
+        echo "Nascent RNA input: window values are already per-million (NASCENT_NORM=${NASCENT_NORM})."
+    else
+        echo "bigWig input: window values are already per-million (BW_NORM=${BW_NORM})."
+    fi
     counts1=1000000; counts2=1000000
     read_counts_csp="${counts1},${counts2}"
 elif [[ $m == "F" ]]; then
@@ -322,16 +415,30 @@ echo " - Counts for sample b - "${n2}": "${counts2}
 echo ""
 echo "Step 4b: Make Pol2 ratio table"
 
-comparison_file=${n1}"_vs_"${n2}"_comp_pol2.tsv"
-if [[ ! -s "$shortout/${comparison_file}" ]]; then
-    Rscript $SCRIPTSOURCE"/generate_comparison_table_from_multicov.R" $shortout ${coverage_file} \
-     ${read_counts_csp} ${pro_start} ${tssr_start} ${gene_start} ${tesr_end} \
-     ${SCRIPTSOURCE} ${EXCLUDE_CHR_Y} $shortout"/"${comparison_file}
-     #echo "Pol2 table made"
-    #echo "Rscript $SCRIPTSOURCE/generate_comparison_table_from_multicov.R $shortout ${coverage_file} ${read_counts_csp} ${pro_start} ${tssr_start} ${gene_start} ${tesr_end} > ${comparison_file}"
+# v2.0: locus flags for overlapping / complex gene loci (shipped for the shipped reference; made otherwise)
+LOCI_BASENAME=$(basename "$GENEREF" .tsv)_loci.tsv
+if [[ "$SEGMENTED" == "$REFSOURCE/"* && -f "$REFSOURCE/${LOCI_BASENAME}" ]]; then
+    GENE_LOCI="$REFSOURCE/${LOCI_BASENAME}"
 else
-    echo " - Pol2 table for ${n1}_vs_${n2} already made. Continuing ..."
+    GENE_LOCI="$shortout/${LOCI_BASENAME}"
+    if [[ ! -s "$GENE_LOCI" ]]; then
+        echo " - Annotating overlapping loci for $(basename "$SEGMENTED") with $(basename "$GENE_ANNOTATION") ..."
+        python3 $SCRIPTSOURCE/annotate_gene_loci.py --segments "$SEGMENTED" --annotation "$GENE_ANNOTATION" --out "$GENE_LOCI" \
+            || { echo " - WARNING: locus annotation failed; continuing without locus flags"; GENE_LOCI=""; }
+    fi
 fi
+if [[ -z "$GENE_LOCI" && "$OVERLAP_EXCLUDE" != "none" ]]; then
+    echo "ERROR: -x ${OVERLAP_EXCLUDE} needs the locus table. Exiting."; exit 1
+fi
+export GENE_LOCI
+echo " - Locus flags: ${GENE_LOCI:-none}; overlapping-locus exclusion: ${OVERLAP_EXCLUDE}"
+
+comparison_file=${n1}"_vs_"${n2}"_comp_pol2.tsv"
+# v2.0: always rebuilt (fast), so a change of normalization or -x is never mixed with an older table
+rm -f "$shortout/${comparison_file%.tsv}_excluded_genes.txt"
+Rscript $SCRIPTSOURCE"/generate_comparison_table_from_multicov.R" $shortout ${coverage_file} \
+ ${read_counts_csp} ${pro_start} ${tssr_start} ${gene_start} ${tesr_end} \
+ ${SCRIPTSOURCE} ${EXCLUDE_CHR_Y} $shortout"/"${comparison_file} || { echo "ERROR: Pol2 table failed"; exit 1; }
 
 
 # STEP 5: Uses Log2FC table to classify genes and draw plots (Raw data output + Visual outputs)

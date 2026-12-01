@@ -1,5 +1,5 @@
 #!/bin/bash
-# compPASS v1.0 - replicate mode.
+# compPASS v2.0 - replicate mode.
 # Usage: bash scripts/run_compPASS_replicates.sh -s samples.tsv [-o output_name] [-a 0.05] [-g gene_reference.tsv]
 #   samples.tsv: tab-separated with header: sample  condition  bam      (condition = control or case; >= 2 per condition)
 # Steps: (1) window counts for every BAM; (2) pooled compPASS classification (counts summed per condition, RPM by
@@ -7,13 +7,16 @@
 # matched replicate pair and of every within-condition replicate pair (null comparisons), with per-class and per-gene
 # concordance and the empirical false-positive rate (replicate_runs_summary.tsv, replicate_class_concordance.tsv,
 # replicate_gene_support.tsv).
+#   v2.0: set SPIKE_COUNTS to a tab file "sample<TAB>spike_reads" (sample names as in the sheet) to use spike-in read
+#   counts as library sizes (spike-in normalization); otherwise mapped primary reads (RPM).
 set -euo pipefail
+libsize_of() { if [[ -n "${SPIKE_COUNTS:-}" ]]; then awk -F'\t' -v s="$1" '$1==s{print $2}' "$SPIKE_COUNTS"; else samtools view -c -F 0x904 "$2"; fi; }
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/compass_config_file.sh"
 o="replicates"; a=0.05; g=$GENEREF; s=""
 while getopts ":s:o:a:g:h" OPT; do
   case $OPT in s) s=$OPTARG;; o) o=$OPTARG;; a) a=$OPTARG;; g) g=$OPTARG;;
-    h) sed -n 2,9p "$0"; exit 0;; *) echo "unknown option"; exit 1;; esac
+    h) sed -n 2,11p "$0"; exit 0;; *) echo "unknown option"; exit 1;; esac
 done
 [[ -f "$s" ]] || { echo "sample sheet not found (-s)"; exit 1; }
 out="$OUTPUTDIR/$o"; mkdir -p "$out"
@@ -25,7 +28,7 @@ echo "Step 1: counting reads in windows for ${#BAMS[@]} BAM files"
 echo "Step 2: library sizes"
 { echo -e "sample\tcondition\tlibsize"
   awk -F'\t' 'NR>1{print $1"\t"$2"\t"$3}' "$s" | while IFS=$'\t' read -r nm cond bam; do
-    echo -e "$nm\t$cond\t$(samtools view -c -F 0x904 "$bam")"; done; } > "$out/sheet_libsizes.tsv"
+    echo -e "$nm\t$cond\t$(libsize_of "$nm" "$bam")"; done; } > "$out/sheet_libsizes.tsv"
 echo "Step 3: pooled classification"
 python3 - "$out" <<'PY'
 import sys, pandas as pd
