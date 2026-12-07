@@ -78,7 +78,7 @@ unstranded ChIP). Window sums are divided by the total signal in the bigWig (`BW
 (`BW_NORM=none`, e.g. for spike-in-scaled tracks). Nascent-RNA data have a larger dynamic range than ChIP-seq;
 recalibrate the thresholds (below) from replicate tracks before interpreting class sizes.
 
-### Nascent RNA mode (v2.0; `-a nascent`)
+### Nascent RNA mode (v2.0, window options in v3.0; `-a nascent`)
 
 compPASS can read strand-specific nascent RNA data (ChRO-seq, PRO-seq, GRO-seq, TT-seq) directly from the forward
 (plus) and reverse (minus) bigWigs that nascent-RNA pipelines write, for example the proseq2.0 / ChRO-seq pipeline:
@@ -110,6 +110,46 @@ bash scripts/run_compPASS_pipeline.sh -a nascent -A ctrl_plus.bw,ctrl_minus.bw -
 - Nascent RNA has a different dynamic range from Pol II ChIP-seq; the default thresholds are ChIP-derived.
   Recalibrate from replicate tracks before comparing class sizes with ChIP-based runs.
 
+#### Nascent windows (v3.0)
+
+Pol II ChIP-seq blurs the promoter-proximal peak over ~300–800 bp; nascent RNA resolves the pause peak itself
+(half-maximum width 25–60 bp, at +50 to +70 bp from the annotated TSS). v3.0 tested whether nascent RNA should use
+different windows (L3.6pl ± CDK9i PRO-seq, triplicates). It should not need to: windows of a few hundred bp are limited
+by read counts, not by resolution, and a narrower TSSR loses reads and reproducibility.
+
+| TSSR, from the annotated TSS | Pol II-bound detection AUROC | ChIP-seq Pausing AUROC | Replicate ρ (pausing-ratio change) |
+|---|---|---|---|
+| −30..+300 (default; as ChIP) | 0.985 | 0.819 | 0.675 |
+| 0..+200 | 0.982 | 0.811 | 0.642 |
+
+(L3.6pl; rRNA genes removed.) The default nascent windows are therefore the ChIP windows on the annotated TSS
+(upstream −800..−30 on both strands, TSSR −30..+300, gene body +300..TES, post-TES TES..+4 kb), so nascent and
+ChIP-seq calls compare window for window. Other windows:
+
+- `COMPASS_NASCENT_WINDOWS="P0,T0,G0"`: upstream P0..T0, TSSR T0..G0, gene body G0..TES from the annotated TSS, e.g.
+  `"-800,0,200"` for a TSSR of 0..+200.
+- `COMPASS_NASCENT_ANCHOR=peak`: windows on each gene's observed pause peak (strongest sense signal within ±300 bp of
+  the annotated TSS, 25-bp moving sum, both samples summed; default −920..−150, −150..+260, +260..TES; anchors written to
+  `*_nascent_anchors.tsv`). In L3.6pl, calls agree with the annotated-TSS windows for 94% of genes; they differ mainly
+  for genes whose transcription starts away from the annotated TSS.
+
+#### Genes removed by name (v3.0)
+
+`EXCLUDE_GENES` (regular expression on the gene symbol) removes genes before anything is computed. The default removes
+ribosomal RNA genes (`RNA45SN*`, `RNA28SN*`, `RNA18SN*`, `RNA5-8SN*`, `RNA5S*`; 8 rDNA genes on chr21 in the hg38
+reference), which Pol I transcribes. `COMPASS_EXCLUDE_GENES=none` keeps every gene, as v1.0 and v2.0 did (all 8 were
+class None in the published runs).
+
+#### Pooling replicates
+
+`scripts/pool_bigwigs.py` sums replicate tracks base by base (one strand at a time), so pooled replicates can be run as
+one deeper sample:
+
+```bash
+python3 scripts/pool_bigwigs.py --out pooled/Ctrl/Ctrl_plus.bw  rep1/rep1_plus.bw  rep2/rep2_plus.bw  rep3/rep3_plus.bw
+python3 scripts/pool_bigwigs.py --out pooled/Ctrl/Ctrl_minus.bw rep1/rep1_minus.bw rep2/rep2_minus.bw rep3/rep3_minus.bw
+```
+
 ### Overlapping and complex gene loci (v2.0; `-x`)
 
 Every run now reports, for each gene, whether its four windows overlap other annotated genes, and the local gene
@@ -140,6 +180,37 @@ nascent data), `-x antisense`, or any comma-separated flag columns (e.g. `-x bid
 The most conservative universe, isolated genes whose TSS and TES match MANE Select, is `-x overlap_any,annotation_mismatch`.
 The excluded genes are listed in `*_comp_pol2_excluded_genes.txt`. Custom gene references get a locus table built
 automatically (`GENE_ANNOTATION` sets the other-gene annotation; BED6 and GTF are accepted).
+
+#### Is the overlapping gene transcribed? (v3.0)
+
+An overlapping gene can only add Pol II to another gene's windows if it is transcribed. Pol II ChIP-seq is unstranded, so
+Pol II of a transcribed antisense partner is counted in the gene's windows; an annotated but silent partner adds
+nothing. v3.0 asks, for every overlap, whether the partner is transcribed (`scripts/overlap_activity.py`):
+
+- Nascent mode does this automatically from its own bigWigs: each partner's gene-body density on its own strand
+  (antisense partners: whole body; same-strand partners: the part outside the gene and its post-TES window, otherwise
+  counted as transcribed). A partner is transcribed above the density where a gene is equally likely to belong to the
+  transcribed or the untranscribed mode of a two-component mixture fitted to all genes (about 0.08 reads per million
+  per kb for L3.6pl PRO-seq); `ACTIVITY_MIN_DENSITY` sets a value.
+- ChIP-seq runs use nascent RNA of the same cells (`COMPASS_ACTIVITY_NASCENT="PLUS.bw,MINUS.bw ..."`) or an expression
+  table (`COMPASS_EXPRESSION_TABLE`, gene symbol + values, e.g. RNA-seq TPM; `MIN_EXPRESSION`, default 1). Genes missing
+  from an expression table count as transcribed.
+
+New columns: `active_overlap_sense`, `active_overlap_antisense`, `active_overlap_any`, `active_ov_<window>_<strand>`,
+`active_locus_class` (`isolated`, `inactive_overlap`, `active_antisense_only`, `active_sense_overlap`),
+`active_overlapping_genes` / `inactive_overlapping_genes`, `partner_activity_undetermined`, and with nascent RNA
+`nascent_genebody_density`, `nascent_transcribed`, `nascent_antisense_frac_<tssr|genebody|tesr>` (the opposite-strand
+share of signal in the gene's own windows) and `high_antisense_signal` (TSSR or gene-body share ≥ `MAX_ANTISENSE_SHARE`,
+default 0.5). `-x active_any`, `-x active_sense` and `-x active_antisense` remove only genes whose partner is
+transcribed; `-x antisense_signal` removes genes with high opposite-strand signal, annotated partner or not. Per-partner
+values are in `*_overlap_partner_activity.tsv`.
+
+In L3.6pl ± CDK9i, genes whose overlapping partners are silent behaved like isolated genes when Pol II ChIP-seq calls
+were checked against strand-specific PRO-seq, whereas agreement fell with the opposite-strand share of signal in the
+gene's windows (noise-corrected correlation 0.87 below 10%, 0.61 at 50% or more), independently of Pol II level,
+expression, length and gene density. With nascent RNA of the same
+cells, `-x antisense_signal` is therefore the most targeted exclusion; `-x active_any` keeps 23–28% more genes than
+`-x any` on the published comparisons.
 
 Other genomes or annotations: build a gene reference from any GTF and re-segment it:
 
@@ -219,6 +290,8 @@ such as nascent-RNA data or CUT&Tag.
 - `*_comp_pol2_normalization.tsv`: normalization mode and global median shift.
 - v2.0: locus flags in the ratio tables, `*_class_by_locus.tsv`, `*_comp_pol2_excluded_genes.txt` (with `-x`),
   `*_nascent_qc.tsv` (nascent mode: totals, gene-body sense fraction, strand decision) or `*_bigwig_qc.tsv`.
+- v3.0: `*_nascent_anchors.tsv` (pause-peak anchor of every gene, with `COMPASS_NASCENT_ANCHOR=peak`), `*_gene_loci_activity.tsv` (locus flags with partner
+  activity) and `*_overlap_partner_activity.tsv`.
 - Replicate mode: `*_replicate_statistics.tsv` (DESeq2 log2FC and padj for each window, ratio and total; `stat_supported`);
   `replicate_runs_summary.tsv` (per-pair and null runs: % shifted, class composition); `replicate_class_concordance.tsv`
   (per class: genes called in each pair, mean Jaccard, null-to-matched ratio as a false-discovery estimate); `replicate_gene_support.tsv` (per gene: class in each pair and
@@ -231,4 +304,4 @@ epigenetic perturbation. (2026). Code archived at Zenodo, DOI: [to be assigned].
 
 ## Changes
 
-See `CHANGELOG.md` (v2.0, v1.0) and `docs/differences_compPASS_v0.0.5_vs_v1.0.md`.
+See `CHANGELOG.md` (v3.0, v2.0, v1.0) and `docs/differences_compPASS_v0.0.5_vs_v1.0.md`.

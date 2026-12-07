@@ -402,7 +402,9 @@ if (gene_loci != "" && file.exists(gene_loci)) {
   loci <- read.delim(gene_loci, stringsAsFactors = FALSE, check.names = FALSE)
   loci <- loci[, setdiff(colnames(loci), c("chr", "strand"))]
   compact <- c("GeneID", "locus_class", "overlap_any", "overlap_sense", "overlap_antisense",
-               "bidirectional_promoter", "tss_in_sense_gene", "tss_density_100kb", "overlapping_genes")
+               "bidirectional_promoter", "tss_in_sense_gene", "tss_density_100kb", "overlapping_genes",
+               "active_locus_class", "active_overlap_any", "active_overlap_sense", "active_overlap_antisense",
+               "active_overlapping_genes", "high_antisense_signal")
   final.ratios <- merge(final.ratios, loci[, intersect(compact, colnames(loci))], by = "GeneID", all.x = TRUE, sort = FALSE)
   final.ratios <- final.ratios[match(pol2ratios$GeneID, final.ratios$GeneID), ]
   pol2ratios <- merge(pol2ratios, loci, by = "GeneID", all.x = TRUE, sort = FALSE)
@@ -422,6 +424,17 @@ if (gene_loci != "" && file.exists(gene_loci)) {
                              pct_overlap_any = round(100 * mean(ov[inc]), 1), pct_overlap_sense = round(100 * mean(ovs[inc]), 1),
                              OR_overlap_any_vs_None = if (is.null(ft)) NA else signif(unname(ft$estimate), 3),
                              p_overlap_any_vs_None = if (is.null(ft)) NA else signif(ft$p.value, 3))
+    if ("active_locus_class" %in% colnames(pol2ratios)) {   # v3.0: overlaps split by whether the partner is transcribed
+      alc <- pol2ratios$active_locus_class
+      act <- pol2ratios$active_overlap_any %in% "Y"
+      fa <- if (cl != "None" && n > 0) fisher.test(matrix(c(sum(inc & act), sum(inc & !act), sum(ref & act), sum(ref & !act)), 2)) else NULL
+      rows[[cl]] <- cbind(rows[[cl]], data.frame(inactive_overlap = sum(inc & alc %in% "inactive_overlap"),
+                             active_antisense_only = sum(inc & alc %in% "active_antisense_only"),
+                             active_sense_overlap = sum(inc & alc %in% "active_sense_overlap"),
+                             pct_active_overlap = round(100 * mean(act[inc]), 1),
+                             OR_active_overlap_vs_None = if (is.null(fa)) NA else signif(unname(fa$estimate), 3),
+                             p_active_overlap_vs_None = if (is.null(fa)) NA else signif(fa$p.value, 3)))
+    }
   }
   locus.tb <- do.call(rbind, rows)
   write.table(locus.tb, paste0(project_dir, "/", curname, "_class_by_locus.tsv"), sep = "\t", row.names = FALSE, quote = FALSE)
@@ -602,6 +615,14 @@ if (!is.null(loci)) {
       paste0("Shifted genes at overlapping loci: ", sum(ov & sh), " of ", sum(sh), " (", round(100 * mean(ov[sh]), 1),
              "%); unshifted: ", round(100 * mean(ov[!sh]), 1), "%\n"),
       file = outfile, append = TRUE, sep = "")
+  if ("active_overlap_any" %in% colnames(pol2ratios)) {
+    act <- pol2ratios$active_overlap_any %in% "Y"
+    cat(paste0("Considered genes overlapping a transcribed partner gene: ", sum(act), " (", round(100 * mean(act), 1),
+               "%); overlapping only silent partners: ", sum(ov & !act), " (", round(100 * mean(ov & !act), 1), "%)\n"),
+        paste0("Shifted genes overlapping a transcribed partner: ", sum(act & sh), " of ", sum(sh), " (",
+               round(100 * mean(act[sh]), 1), "%); unshifted: ", round(100 * mean(act[!sh]), 1), "%\n"),
+        file = outfile, append = TRUE, sep = "")
+  }
 }
 
 

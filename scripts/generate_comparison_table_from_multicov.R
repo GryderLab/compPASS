@@ -52,6 +52,13 @@ exclude_chrY <- as.logical(exclude_chrY)
 
 # source functions
 source(paste0(script_source, "/r_functions_compPASS.R"))
+# v3.0 fix: the ratio functions read .GlobalEnv$region_* (set to the default windows in r_functions_compPASS.R), so
+# windows changed in compass_config_file.sh (and the v3 nascent windows) were ignored when normalizing window sums
+# to densities. Use the windows passed on the command line (identical to the defaults unless changed).
+.GlobalEnv$region_pro_start <- .GlobalEnv$pro_start
+.GlobalEnv$region_tssr_start <- .GlobalEnv$tssr_start
+.GlobalEnv$region_gene_start <- .GlobalEnv$gene_start
+.GlobalEnv$region_tesr_end <- .GlobalEnv$tesr_end
 
 prescan_readcounts <- unlist(strsplit(prescan_readcounts, ","))
 
@@ -93,6 +100,21 @@ if (length(dup_names) > 0) {
   cat(" - ", length(unique(dup_names)), " gene symbols occur at more than one locus; suffixed with |chr:start\n", sep = "")
 }
 
+# v3.0: genes removed by name before anything is computed (EXCLUDE_GENES, a regular expression on the gene symbol;
+# default: ribosomal RNA genes, which Pol I transcribes; "none" keeps every gene, as in v1.0/v2.0)
+exclude_genes <- Sys.getenv("EXCLUDE_GENES", "^(RNA45SN|RNA28SN|RNA18SN|RNA5-8SN|RNA5S)[0-9]+$")
+if (!(exclude_genes %in% c("", "none"))) {
+  sym <- sub("\\|.*$", "", input.tb[, GENAMELOC])
+  drop_rows <- grepl(exclude_genes, sym, perl = TRUE)
+  if (any(drop_rows)) {
+    dropped <- sort(unique(input.tb[drop_rows, GENAMELOC]))
+    input.tb <- input.tb[!drop_rows, ]
+    block_id <- rep(seq_len(nrow(input.tb) / NUMREGIONS), each = NUMREGIONS)
+    cat(" - Removed ", length(dropped), " genes matching EXCLUDE_GENES (", exclude_genes, "): ",
+        paste(dropped, collapse = ", "), "\n", sep = "")
+  }
+}
+
 # v2.0: optional exclusion of genes at overlapping/complex loci (OVERLAP_EXCLUDE, pipeline option -x), using the
 # per-gene locus flags from annotate_gene_loci.py (GENE_LOCI). Excluded genes are removed before anything else is
 # computed (global shift, low-Pol II filter, classification, enrichment universe), as if they were not in the reference.
@@ -103,6 +125,8 @@ if (!(overlap_exclude %in% c("", "none")) ) {
   loci <- read.delim(gene_loci, stringsAsFactors = FALSE, check.names = FALSE)
   flags <- switch(overlap_exclude,
                   any = "overlap_any", sense = "overlap_sense", antisense = "overlap_antisense",
+                  active_any = "active_overlap_any", active_sense = "active_overlap_sense",
+                  active_antisense = "active_overlap_antisense", antisense_signal = "high_antisense_signal",
                   trimws(unlist(strsplit(overlap_exclude, ","))))
   missing_flags <- setdiff(flags, colnames(loci))
   if (length(missing_flags) > 0) stop("unknown locus flag(s) in OVERLAP_EXCLUDE: ", paste(missing_flags, collapse = ", "))

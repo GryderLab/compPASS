@@ -62,6 +62,10 @@ function help {
     echo " [ -x|--exclude_overlaps ] : none (default: flag only), any, sense, antisense, or comma-separated flag columns of the"
     echo "                          locus table (e.g. bidirectional_promoter,tss_in_sense_gene). Removes genes at overlapping loci"
     echo "                          before normalization diagnostics, filtering and classification. Locus flags are always reported."
+    echo "                          v3.0: active_any, active_sense, active_antisense remove only genes whose overlapping partner is"
+    echo "                          transcribed (nascent mode: measured on the partner's strand; ChIP: ACTIVITY_NASCENT or EXPRESSION_TABLE)."
+    echo "                          antisense_signal removes genes whose TSSR or gene body carries >= MAX_ANTISENSE_SHARE opposite-strand"
+    echo "                          nascent signal (nascent mode, or ChIP runs with ACTIVITY_NASCENT)."
     echo " [ -d|--data_folder   ] : folder with one sub-folder per sample (overrides DATASOURCE / COMPASS_DATASOURCE)."
     echo " [ -r|--resegment     ] : Set to T to resegment gene reference into regions of interest. Defaults to F."
     echo " [ -o|--output_dir    ] : Specify the name of the folder where results go in your designated output folder. Defaults to results."
@@ -71,7 +75,7 @@ function help {
 }
 
 function version {
-    echo "version 2.0.0"
+    echo "version 3.0.0"
     exit;
 }
 
@@ -313,12 +317,20 @@ echo ""
 echo "Step 3: Make annotated coverage map from segmented gene reference."
 
 coverage_file=${n1}"_vs_"${n2}"_gene_coverage.bed"
+# v3.0 nascent windows: on the annotated TSS (default; ChIP windows unless NASCENT_WINDOWS is set) or on the pause peak
+nascent_windows="${NASCENT_WINDOWS}"
+if [[ $assay == "nascent" ]]; then
+    if [[ "$NASCENT_ANCHOR" != "tss" && "$NASCENT_ANCHOR" != "peak" ]]; then echo "ERROR: NASCENT_ANCHOR must be tss or peak. Exiting."; exit 1; fi
+    [[ "$NASCENT_ANCHOR" == "peak" && -z "$nascent_windows" ]] && nascent_windows="-920,-150,260"
+fi
 if [[ $assay == "nascent" ]]; then
     echo " - Summing nascent RNA signal in windows (upstream: ${NASCENT_UPSTREAM}; strand check: ${NASCENT_STRAND};"
     echo "   normalization: ${NASCENT_NORM}, total excludes ${NASCENT_EXCLUDE_CHROMS:-nothing}) ..."
     python3 $SCRIPTSOURCE/bigwig_window_signal.py --segments "$SEGMENTED" --samples "$src_bw1" "$src_bw2" \
         --upstream "${NASCENT_UPSTREAM}" --strand "${NASCENT_STRAND}" --norm "${NASCENT_NORM}" --divide "${NASCENT_DIVIDE}" \
         --exclude-chroms "${NASCENT_EXCLUDE_CHROMS}" --qc "$shortout/${n1}_vs_${n2}_nascent_qc.tsv" \
+        --anchor "${NASCENT_ANCHOR}" --nascent-windows="${nascent_windows}" --anchor-search "${NASCENT_ANCHOR_SEARCH}" \
+        --seg-offsets="${pro_start},${tssr_start},${tssr_end}" --anchors-out "$shortout/${n1}_vs_${n2}_nascent_anchors.tsv" \
         --out "$shortout/${coverage_file}" || exit 1
     echo " - Coverage BED made from forward/reverse bigWigs (QC: ${n1}_vs_${n2}_nascent_qc.tsv)"
 elif [[ $input_type == "bigwig" ]]; then
@@ -417,19 +429,53 @@ echo "Step 4b: Make Pol2 ratio table"
 
 # v2.0: locus flags for overlapping / complex gene loci (shipped for the shipped reference; made otherwise)
 LOCI_BASENAME=$(basename "$GENEREF" .tsv)_loci.tsv
-if [[ "$SEGMENTED" == "$REFSOURCE/"* && -f "$REFSOURCE/${LOCI_BASENAME}" ]]; then
-    GENE_LOCI="$REFSOURCE/${LOCI_BASENAME}"
+PAIRS_BASENAME=$(basename "$GENEREF" .tsv)_loci_pairs.tsv
+if [[ "$SEGMENTED" == "$REFSOURCE/"* && -f "$REFSOURCE/${LOCI_BASENAME}" && -f "$REFSOURCE/${PAIRS_BASENAME}" ]]; then
+    GENE_LOCI="$REFSOURCE/${LOCI_BASENAME}"; GENE_PAIRS="$REFSOURCE/${PAIRS_BASENAME}"
 else
-    GENE_LOCI="$shortout/${LOCI_BASENAME}"
-    if [[ ! -s "$GENE_LOCI" ]]; then
+    GENE_LOCI="$shortout/${LOCI_BASENAME}"; GENE_PAIRS="$shortout/${PAIRS_BASENAME}"
+    if [[ ! -s "$GENE_LOCI" || ! -s "$GENE_PAIRS" ]]; then
         echo " - Annotating overlapping loci for $(basename "$SEGMENTED") with $(basename "$GENE_ANNOTATION") ..."
         mane_arg=(); [[ -n "${MANE_SUMMARY:-}" && -f "${MANE_SUMMARY}" ]] && mane_arg=(--mane "$MANE_SUMMARY")
         python3 $SCRIPTSOURCE/annotate_gene_loci.py --segments "$SEGMENTED" --annotation "$GENE_ANNOTATION" "${mane_arg[@]}" --out "$GENE_LOCI" \
-            || { echo " - WARNING: locus annotation failed; continuing without locus flags"; GENE_LOCI=""; }
+            --pairs-out "$GENE_PAIRS" || { echo " - WARNING: locus annotation failed; continuing without locus flags"; GENE_LOCI=""; }
     fi
 fi
 if [[ -z "$GENE_LOCI" && "$OVERLAP_EXCLUDE" != "none" ]]; then
     echo "ERROR: -x ${OVERLAP_EXCLUDE} needs the locus table. Exiting."; exit 1
+fi
+
+# v3.0: is each overlapping partner gene actually transcribed? (overlap_activity.py)
+act_args=()
+if [[ -n "$GENE_LOCI" && "$OVERLAP_ACTIVITY" != "none" ]]; then
+    if [[ $assay == "nascent" ]]; then
+        act_args=(--nascent "$src_bw1" "$src_bw2" --strand "${NASCENT_STRAND}" --exclude-chroms "${NASCENT_EXCLUDE_CHROMS}" --min-density "${ACTIVITY_MIN_DENSITY}"
+                  --max-antisense-share "${MAX_ANTISENSE_SHARE}")
+        act_src="own nascent RNA bigWigs (partner strand)"
+    elif [[ -n "$ACTIVITY_NASCENT" ]]; then
+        read -r -a act_bw <<< "$ACTIVITY_NASCENT"
+        act_args=(--nascent "${act_bw[@]}" --exclude-chroms "${NASCENT_EXCLUDE_CHROMS}" --min-density "${ACTIVITY_MIN_DENSITY}"
+                  --max-antisense-share "${MAX_ANTISENSE_SHARE}")
+        act_src="ACTIVITY_NASCENT (partner strand)"
+    elif [[ -n "$EXPRESSION_TABLE" ]]; then
+        act_args=(--expression "$EXPRESSION_TABLE" --min-expression "$MIN_EXPRESSION")
+        act_src="EXPRESSION_TABLE (>= ${MIN_EXPRESSION})"
+    fi
+fi
+if (( ${#act_args[@]} )); then
+    echo " - Overlap partner activity from ${act_src} ..."
+    if python3 $SCRIPTSOURCE/overlap_activity.py --loci "$GENE_LOCI" --pairs "$GENE_PAIRS" "${act_args[@]}" \
+        --out "$shortout/${n1}_vs_${n2}_gene_loci_activity.tsv" --partners-out "$shortout/${n1}_vs_${n2}_overlap_partner_activity.tsv"; then
+        GENE_LOCI="$shortout/${n1}_vs_${n2}_gene_loci_activity.tsv"
+    else
+        echo " - WARNING: overlap activity failed; continuing with annotation-only locus flags"
+    fi
+fi
+if [[ "$OVERLAP_EXCLUDE" == *active* && "$GENE_LOCI" != *_gene_loci_activity.tsv ]]; then
+    echo "ERROR: -x ${OVERLAP_EXCLUDE} needs overlap activity: run in nascent mode, or set ACTIVITY_NASCENT or EXPRESSION_TABLE. Exiting."; exit 1
+fi
+if [[ "$OVERLAP_EXCLUDE" == *antisense_signal* ]] && ! head -1 "$GENE_LOCI" | grep -q high_antisense_signal; then
+    echo "ERROR: -x ${OVERLAP_EXCLUDE} needs strand-specific nascent RNA (nascent mode, or ACTIVITY_NASCENT for ChIP-seq runs). Exiting."; exit 1
 fi
 export GENE_LOCI
 echo " - Locus flags: ${GENE_LOCI:-none}; overlapping-locus exclusion: ${OVERLAP_EXCLUDE}"
@@ -437,8 +483,16 @@ echo " - Locus flags: ${GENE_LOCI:-none}; overlapping-locus exclusion: ${OVERLAP
 comparison_file=${n1}"_vs_"${n2}"_comp_pol2.tsv"
 # v2.0: always rebuilt (fast), so a change of normalization or -x is never mixed with an older table
 rm -f "$shortout/${comparison_file%.tsv}_excluded_genes.txt"
+# v3.0: window lengths for the ratios (nascent runs with NASCENT_WINDOWS use those windows)
+r_pro_start=$pro_start; r_tssr_start=$tssr_start; r_gene_start=$gene_start
+if [[ $assay == "nascent" && -n "$nascent_windows" ]]; then
+    IFS=, read -r r_pro_start r_tssr_start r_gene_start <<< "$nascent_windows"
+    anc_txt="the annotated TSS"; [[ "$NASCENT_ANCHOR" == "peak" ]] && anc_txt="the observed pause peak"
+    echo " - Nascent windows from ${anc_txt}: upstream ${r_pro_start}..${r_tssr_start}, TSSR ${r_tssr_start}..${r_gene_start}, gene body ${r_gene_start}..TES"
+fi
+export EXCLUDE_GENES
 Rscript $SCRIPTSOURCE"/generate_comparison_table_from_multicov.R" $shortout ${coverage_file} \
- ${read_counts_csp} ${pro_start} ${tssr_start} ${gene_start} ${tesr_end} \
+ ${read_counts_csp} ${r_pro_start} ${r_tssr_start} ${r_gene_start} ${tesr_end} \
  ${SCRIPTSOURCE} ${EXCLUDE_CHR_Y} $shortout"/"${comparison_file} || { echo "ERROR: Pol2 table failed"; exit 1; }
 
 

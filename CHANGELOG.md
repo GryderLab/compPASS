@@ -1,5 +1,36 @@
 # Changelog
 
+## 3.0.0
+
+New
+- Nascent windows: by default the ChIP windows on the annotated TSS (as in v2.0), which scored best in the v3.0
+  evaluation; `NASCENT_WINDOWS="P0,T0,G0"` sets other windows from the annotated TSS (e.g. `-800,0,200` for a TSSR of
+  0..+200), and `NASCENT_ANCHOR=peak` places them on each gene's observed pause peak (strongest sense signal within
+  ±300 bp of the annotated TSS; default −920..−150 / −150..+260 / +260..TES; anchors in `*_nascent_anchors.tsv`).
+- `EXCLUDE_GENES`: genes removed by name (regular expression) before anything is computed; default removes ribosomal
+  RNA genes (RNA45SN, RNA28SN, RNA18SN, RNA5-8SN, RNA5S). `COMPASS_EXCLUDE_GENES=none` reproduces v1.0/v2.0 runs
+  (with `COMPASS_LEGACY_ROUNDING=T` for v1.0 scale factors).
+- Transcription-aware overlap flags (`scripts/overlap_activity.py`): each overlapping partner gene is called transcribed
+  or silent, from the run's own strand-specific bigWigs in nascent mode, or for ChIP-seq runs from nascent RNA of the
+  same cells (`ACTIVITY_NASCENT`) or an expression table (`EXPRESSION_TABLE`, `MIN_EXPRESSION`). New columns
+  `active_overlap_*`, `active_ov_<window>_<strand>`, `active_locus_class`, `active_overlapping_genes`,
+  `inactive_overlapping_genes`, `partner_activity_undetermined`; nascent mode also writes each gene's gene-body
+  density and the antisense share of signal in its TSSR, gene body and post-TES windows. `-x active_any`,
+  `-x active_sense`, `-x active_antisense` remove only genes whose overlapping partner is transcribed;
+  `-x antisense_signal` removes genes whose TSSR or gene body carries ≥ 50% opposite-strand nascent signal.
+  `*_class_by_locus.tsv` and the run report split overlaps by partner activity.
+- `annotate_gene_loci.py --pairs-out`: every (gene, window, overlapping gene) pair; shipped for hg38
+  (`references/gene_2K_coord_hg38_loci_pairs.tsv`).
+- `scripts/pool_bigwigs.py`: sums replicate bigWigs base by base, to run pooled replicates in nascent mode.
+- Tests: nascent runs on the annotated TSS (default and TSSR 0..+200) and on the pause peak, gene removal by name,
+  `-x active_any` and `-x antisense_signal` (nascent), ChIP run with PRO-seq partner activity and `-x active_antisense`, replicate pooling (each sample pooled with itself reproduces the run exactly), pairs-table rebuild.
+
+Fixed
+- The ratio functions used the default window lengths whatever the windows were (`region_*` in
+  `r_functions_compPASS.R` were fixed at −800, −30, +300 and +4 kb and never set from the run's window offsets), so
+  custom windows in `compass_config_file.sh` changed the window sums but not the length normalization of the densities.
+  Window lengths now follow the windows used. Runs with the default windows are unchanged.
+
 ## 2.0.0
 
 New

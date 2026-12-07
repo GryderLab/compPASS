@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""compPASS v2.0 - flag genes whose compPASS windows overlap other genes, and describe local gene density.
+"""compPASS v3.0 - flag genes whose compPASS windows overlap other genes, and describe local gene density.
 
 For every gene in a compPASS segment file (four windows per gene: Promoter -800..-30, TSSR -30..+300,
 Gene Body +300..TES, TESR TES..+4 kb; see compass_config_file.sh), counts the OTHER annotated genes that
@@ -148,6 +148,8 @@ def main():
     ap.add_argument("--min-length", type=int, default=200, help="ignore annotated genes shorter than this (bp)")
     ap.add_argument("--keep-small-rna", action="store_true", help="do not ignore miRNA/snoRNA/scaRNA genes")
     ap.add_argument("--bidir-bp", type=int, default=1000, help="head-to-head distance for bidirectional promoters")
+    ap.add_argument("--pairs-out", default="", help="v3.0: also write every (gene, window, other gene) overlap here; used by "
+                    "overlap_activity.py to keep only overlaps with genes that are actually transcribed")
     ap.add_argument("--mane", default="", help="NCBI MANE summary file (optional): adds MANE Select TSS/TES concordance flags")
     ap.add_argument("--mane-tss-bp", type=int, default=300)
     ap.add_argument("--mane-tes-bp", type=int, default=1000)
@@ -164,7 +166,7 @@ def main():
           f"(>= {a.min_length} bp{'' if a.keep_small_rna else ', miRNA/snoRNA/scaRNA genes ignored'})", file=sys.stderr)
     idx = Index(ann)
 
-    rows = []
+    rows, pairs = [], []
     for _, b in seg.groupby("block", sort=True):
         b = b.set_index("region")
         gid = b.GeneID.iloc[0]; sym = b.gene.iloc[0]; c = b.chr.iloc[0]; s = b.strand.iloc[0]
@@ -182,6 +184,8 @@ def main():
                 hits = [h for h in idx.overlap(c, st, ws, we) if h[2] != sym]
                 r[f"ov_{key}_{lab}"] = len({h[2] for h in hits})
                 names |= {h[2] for h in hits}
+                for h in hits:
+                    pairs.append((gid, key, lab, h[2], c, int(h[0]), int(h[1]), st))
         # TSS inside another gene
         r["tss_in_sense_gene"] = "Y" if any(h[2] != sym for h in idx.overlap(c, s, tss, tss + 1)) else "N"
         r["tss_in_antisense_gene"] = "Y" if any(h[2] != sym for h in idx.overlap(c, anti, tss, tss + 1)) else "N"
@@ -212,6 +216,9 @@ def main():
         r["overlapping_genes"] = ";".join(sorted(names)[:10])
         rows.append(r)
     out = pd.DataFrame(rows)
+    if a.pairs_out:
+        pd.DataFrame(pairs, columns=["GeneID", "window", "relation", "other_gene", "chr", "other_start", "other_end",
+                                     "other_strand"]).drop_duplicates().to_csv(a.pairs_out, sep="\t", index=False)
     if a.mane:
         m = pd.read_csv(a.mane, sep="\t")
         m = m[m.MANE_status == "MANE Select"].copy()
