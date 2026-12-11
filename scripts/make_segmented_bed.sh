@@ -11,8 +11,8 @@ function make_bed_file() {
     local bed_file=$2
 	
 	# clear BED file
-	rm ${bed_file}
-	touch ${bed_file}
+	rm -f "${bed_file}"
+	touch "${bed_file}"
     
     # Open reference file and output BED file
     while IFS=$'\t' read -r chr start end strand gene overlap; do
@@ -38,11 +38,11 @@ function make_bed_file() {
                 tssr_start_pos=$((end - tssr_end))
                 tssr_end_pos=$((end - tssr_start))
                 gene_start_pos=$((start - gene_end))
-                gene_end_pos=$((start - gene_start))
+                gene_end_pos=$((end - gene_start))     # v1.0 fix: was start - gene_start (inverted gene body)
                 tesr_start_pos=$((start - tesr_end))
                 tesr_end_pos=$((start - tesr_start))
 				
-				if [[ $gene_start_pos -le $gene_end_pos ]]; then
+				if [[ $gene_end_pos -le $gene_start_pos ]]; then
 					continue
 				fi
             fi
@@ -50,6 +50,14 @@ function make_bed_file() {
             # Skip if gene end position is less than or equal to gene start position
             #if [[ $gene_end_pos -le $gene_start_pos && "$strand" -ne "-" ]]; then
             
+
+            # v1.0: windows cannot start before the chromosome start
+            (( pro_start_pos < 0 )) && pro_start_pos=0
+            (( tssr_start_pos < 0 )) && tssr_start_pos=0
+            (( tesr_start_pos < 0 )) && tesr_start_pos=0
+            if (( pro_end_pos <= pro_start_pos || tssr_end_pos <= tssr_start_pos || tesr_end_pos <= tesr_start_pos )); then
+                continue
+            fi
 
             # Write the results to the BED file
             echo -e "$chr\t$pro_start_pos\t$pro_end_pos\t$strand\t$gene\tPromoter\t$overlap" >> "$bed_file"

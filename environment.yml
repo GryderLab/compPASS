@@ -1,0 +1,30 @@
+# compPASS v1.0 environment (platform-independent; Linux x86_64, macOS Intel and Apple Silicon)
+# Create with:   conda env create -f environment.yml      (or: mamba / micromamba)
+# Only top-level dependencies are listed and versions are given as minimums so that
+# conda can solve the environment on any supported platform. The previous file
+# (compPASS_env.yaml) was an exported Linux environment with build strings and
+# Linux-only packages and could not be solved on macOS.
+name: compPASS
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python >=3.9
+  - bedtools >=2.30
+  - samtools >=1.17
+  - deeptools >=3.5.4
+  - pybigwig
+  - numpy
+  - pandas
+  - scipy
+  - r-base >=4.2
+  - r-ggplot2
+  - r-dplyr
+  - r-tidyr
+  - r-cowplot
+  - r-ggrepel
+  - r-upsetr
+  - r-pheatmap
+  - r-hexbin
+  - r-fmsb
+  - bioconductor-deseq2   # replicate-aware statistics (optional; used only with --replicates)

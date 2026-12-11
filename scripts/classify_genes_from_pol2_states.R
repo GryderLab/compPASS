@@ -4,17 +4,18 @@
 
 # cutoffs for significant change defined in Asante et al
 ## from triplicate Pol2 ChIP-seq in PDAC cells
-PROMOTER_L2FC_CUTOFF <- 0.799
-TSSR_L2FC_CUTOFF <- 0.799
-GENEBODY_L2FC_CUTOFF <- 0.399
-TESR_L2FC_CUTOFF <- 0.799
-
-# L2FC for ratios determined to be 1
-## 95% of PDAC genes had L2FC < 1
-RATIO_L2FC_CUTOFF <- 0.999
-
-# Fold difference expected of starting
-RATIO_THRESHOLD <- 1.999
+# v1.0: all thresholds can be set in compass_config_file.sh (exported as environment variables)
+envnum <- function(x, default) { v <- Sys.getenv(x); if (v == "") default else as.numeric(v) }
+PROMOTER_L2FC_CUTOFF <- envnum("PROMOTER_L2FC_CUTOFF", 0.799)
+TSSR_L2FC_CUTOFF <- envnum("TSSR_L2FC_CUTOFF", 0.799)
+GENEBODY_L2FC_CUTOFF <- envnum("GENEBODY_L2FC_CUTOFF", 0.399)
+# ratio L2FC cutoff: approx. 90th percentile of replicate variability of the three ratios (Fig. S2C)
+RATIO_L2FC_CUTOFF <- envnum("RATIO_L2FC_CUTOFF", 0.999)
+# absolute ratio requirement (Table S1)
+RATIO_THRESHOLD <- envnum("RATIO_THRESHOLD", 1.999)
+TOTAL_L2FC_CUTOFF <- envnum("TOTAL_L2FC_CUTOFF", 1)
+LOW_POL2_QUANTILE <- envnum("LOW_POL2_QUANTILE", 0.3)
+LOSS_RATIO_RULE <- ifelse(Sys.getenv("LOSS_RATIO_RULE") == "", "control_below", Sys.getenv("LOSS_RATIO_RULE"))
 
 ratioGainCheck <- function(pol2ratios, cols, isHi, cutoff){
   outlist <- apply(pol2ratios[, c(cols)], 1, function(x){
@@ -34,7 +35,11 @@ ratioLossCheck <- function(pol2ratios, cols, isHi, cutoff){
     numLoss <- x[1] < 0
     denomGain <- x[2] > cutoff
     ratioLoss <- x[3] < -(RATIO_L2FC_CUTOFF)
-    preRatio <-  x[4] < RATIO_THRESHOLD
+    # absolute-ratio rule for loss-type classes (Table S1); default as in the published analysis
+    preRatio <- switch(LOSS_RATIO_RULE,
+                       control_below = x[4] < RATIO_THRESHOLD,
+                       control_above = x[4] >= RATIO_THRESHOLD,
+                       none = TRUE)
 
     result <- numLoss & denomGain & ratioLoss & preRatio
     return(result)
@@ -99,8 +104,8 @@ filterAndLabelGenes <- function(pol2ratios, gene_cat_table) {
   .GlobalEnv$orig.ratios <- pol2ratios
   total_pol2.prom <- apply(pol2ratios[, c("Prom1","Prom2")], 1, sum) / 2
   total_pol2.tssr <- apply(pol2ratios[, c("TSSR1","TSSR2")], 1, sum) / 2
-  quant_cut.prom <- quantile(total_pol2.prom, probs=seq(0, 1, 0.1))[4]
-  quant_cut.tssr <- quantile(total_pol2.tssr, probs=seq(0, 1, 0.1))[4]
+  quant_cut.prom <- quantile(total_pol2.prom, probs = LOW_POL2_QUANTILE)
+  quant_cut.tssr <- quantile(total_pol2.tssr, probs = LOW_POL2_QUANTILE)
 
   p.filter <- total_pol2.prom > quant_cut.prom &
               total_pol2.tssr > quant_cut.tssr 
@@ -206,14 +211,14 @@ depleted_genes <- prefiltered.tb$GeneID[! prefiltered.tb$GeneID %in% pol2ratios$
 loss.positions <- (log2(pol2ratios$Prom2 + pol2ratios$TSSR2 +
                         pol2ratios$GB2 + pol2ratios$TESR2) -
                    log2(pol2ratios$Prom1 + pol2ratios$TSSR1 +
-                        pol2ratios$GB1 + pol2ratios$TESR1)) < (-1)
+                        pol2ratios$GB1 + pol2ratios$TESR1)) < (-TOTAL_L2FC_CUTOFF)
 total_loss_genes <- pol2ratios$GeneID[loss.positions]
   
 # genes where every segment has a major gain
 gain.positions <- (log2(pol2ratios$Prom2 + pol2ratios$TSSR2 +
                         pol2ratios$GB2 + pol2ratios$TESR2) -
                    log2(pol2ratios$Prom1 + pol2ratios$TSSR1 +
-                        pol2ratios$GB1 + pol2ratios$TESR1)) > 1
+                        pol2ratios$GB1 + pol2ratios$TESR1)) > TOTAL_L2FC_CUTOFF
 
 total_gain_genes <- pol2ratios$GeneID[gain.positions]
 
@@ -361,33 +366,26 @@ ggsave(filename = paste0(project_dir, "/", curname, "_gain_loss_plots_fitted.pdf
 
 ### Create final ratios table
 # assign final classes based on greatest ratio
-final.classes <- c()
-index <- 1
-while(index <= nrow(pol2ratios)) {
-  row.pol2ratio <- pol2ratios[index,]
-  if (!row.pol2ratio$mergedclass %in% c(main.classes, "None")) {
-    str.val <- row.pol2ratio$L2FC_StR
-    par.val <- row.pol2ratio$L2FC_PaR
-    unr.val <- row.pol2ratio$L2FC_UnR
-    val.vector <- c(str.val, par.val, unr.val)
-
-    get.col <- which(abs(val.vector) == max(abs(val.vector)))
-    select.val <- val.vector[get.col]
-    if(select.val == str.val) {
-      final.classes <- append(final.classes,
-                     ifelse (select.val > 0, "Stall", "Entry"))
-    } else if(select.val == par.val) {
-      final.classes <- append(final.classes,
-                     ifelse (select.val > 0, "Pause", "Release"))
-    } else {
-      final.classes <- append(final.classes,
-                     ifelse (select.val > 0, "Clog", "Unload"))
-    }
-  } else {
-    final.classes <- append(final.classes, row.pol2ratio$mergedclass)
-  }
-  index <- index + 1
+# v1.0: when several ratio classes pass, choose among the PASSING classes only (the previous code
+# compared all three ratio L2FCs and could assign a class whose criteria were not met)
+pass.mat <- cbind(StR = pol2ratios$stall != "" | pol2ratios$entry != "",
+                  PaR = pol2ratios$pause != "" | pol2ratios$release != "",
+                  UnR = pol2ratios$clog  != "" | pol2ratios$unload  != "")
+l2fc.mat <- as.matrix(pol2ratios[, c("L2FC_StR", "L2FC_PaR", "L2FC_UnR")]); colnames(l2fc.mat) <- c("StR", "PaR", "UnR")
+final.classes <- pol2ratios$mergedclass
+multi <- which(!pol2ratios$mergedclass %in% c(main.classes, "None"))
+for (i in multi) {
+  v <- abs(l2fc.mat[i, ]); v[!pass.mat[i, ]] <- -Inf
+  j <- which.max(v); val <- l2fc.mat[i, j]
+  final.classes[i] <- switch(names(v)[j],
+                             StR = ifelse(val > 0, "Stall", "Entry"),
+                             PaR = ifelse(val > 0, "Pause", "Release"),
+                             UnR = ifelse(val > 0, "Clog", "Unload"))
 }
+# record every class whose criteria were met (empty = none)
+pol2ratios$criteria_met <- apply(pol2ratios[, c("stall", "entry", "pause", "release", "clog", "unload", "gain", "loss")], 1,
+                                 function(x) paste(x[x != ""], collapse = ";"))
+pol2ratios$ambiguous <- length(multi) > 0 & seq_len(nrow(pol2ratios)) %in% multi
 pol2ratios$ratioclass <- final.classes
 
 # output table
@@ -395,7 +393,53 @@ final.ratios <- pol2ratios[, c("GeneID","GeneLength",
                                 "TotalPol2.samp1", "TotalPol2.samp2",
                                 "L2FC_StR", "L2FC_PaR", "L2FC_UnR",
                                 "Delta_TotPol2", "L2FC_TotPol2",
-                                "ratioclass")]
+                                "ratioclass", "criteria_met", "ambiguous")]
+
+# v2.0: locus flags for overlapping/complex gene loci (annotate_gene_loci.py; GENE_LOCI)
+gene_loci <- Sys.getenv("GENE_LOCI", "")
+loci <- NULL
+if (gene_loci != "" && file.exists(gene_loci)) {
+  loci <- read.delim(gene_loci, stringsAsFactors = FALSE, check.names = FALSE)
+  loci <- loci[, setdiff(colnames(loci), c("chr", "strand"))]
+  compact <- c("GeneID", "locus_class", "overlap_any", "overlap_sense", "overlap_antisense",
+               "bidirectional_promoter", "tss_in_sense_gene", "tss_density_100kb", "overlapping_genes",
+               "active_locus_class", "active_overlap_any", "active_overlap_sense", "active_overlap_antisense",
+               "active_overlapping_genes", "high_antisense_signal")
+  final.ratios <- merge(final.ratios, loci[, intersect(compact, colnames(loci))], by = "GeneID", all.x = TRUE, sort = FALSE)
+  final.ratios <- final.ratios[match(pol2ratios$GeneID, final.ratios$GeneID), ]
+  pol2ratios <- merge(pol2ratios, loci, by = "GeneID", all.x = TRUE, sort = FALSE)
+  pol2ratios <- pol2ratios[match(final.ratios$GeneID, pol2ratios$GeneID), ]
+  # class composition by locus type, and enrichment of overlapping loci in each class vs unshifted genes
+  lc <- ifelse(is.na(pol2ratios$locus_class), "unknown", pol2ratios$locus_class)
+  ov <- pol2ratios$overlap_any %in% "Y"; ovs <- pol2ratios$overlap_sense %in% "Y"
+  ref <- pol2ratios$ratioclass == "None"
+  rows <- list()
+  for (cl in c(main.classes, "None")) {
+    inc <- pol2ratios$ratioclass == cl
+    n <- sum(inc)
+    ft <- if (cl != "None" && n > 0) fisher.test(matrix(c(sum(inc & ov), sum(inc & !ov), sum(ref & ov), sum(ref & !ov)), 2)) else NULL
+    rows[[cl]] <- data.frame(class = cl, n = n,
+                             isolated = sum(inc & lc == "isolated"), antisense_only = sum(inc & lc == "antisense_only"),
+                             sense_overlap = sum(inc & lc == "sense_overlap"),
+                             pct_overlap_any = round(100 * mean(ov[inc]), 1), pct_overlap_sense = round(100 * mean(ovs[inc]), 1),
+                             OR_overlap_any_vs_None = if (is.null(ft)) NA else signif(unname(ft$estimate), 3),
+                             p_overlap_any_vs_None = if (is.null(ft)) NA else signif(ft$p.value, 3))
+    if ("active_locus_class" %in% colnames(pol2ratios)) {   # v3.0: overlaps split by whether the partner is transcribed
+      alc <- pol2ratios$active_locus_class
+      act <- pol2ratios$active_overlap_any %in% "Y"
+      fa <- if (cl != "None" && n > 0) fisher.test(matrix(c(sum(inc & act), sum(inc & !act), sum(ref & act), sum(ref & !act)), 2)) else NULL
+      rows[[cl]] <- cbind(rows[[cl]], data.frame(inactive_overlap = sum(inc & alc %in% "inactive_overlap"),
+                             active_antisense_only = sum(inc & alc %in% "active_antisense_only"),
+                             active_sense_overlap = sum(inc & alc %in% "active_sense_overlap"),
+                             pct_active_overlap = round(100 * mean(act[inc]), 1),
+                             OR_active_overlap_vs_None = if (is.null(fa)) NA else signif(unname(fa$estimate), 3),
+                             p_active_overlap_vs_None = if (is.null(fa)) NA else signif(fa$p.value, 3)))
+    }
+  }
+  locus.tb <- do.call(rbind, rows)
+  write.table(locus.tb, paste0(project_dir, "/", curname, "_class_by_locus.tsv"), sep = "\t", row.names = FALSE, quote = FALSE)
+  cat(" - Locus flags added; class composition by locus written to ", curname, "_class_by_locus.tsv\n", sep = "")
+}
 
 ## ---- robust write checks ----
 # ensure project dir and gene-lists dir exist
@@ -451,7 +495,7 @@ cat(" - Gene classifications made.\n")
 
 
 ### plot bar plot of final ratios
-pol2ratios.count <- table(pol2ratios$mergedclass[pol2ratios$mergedclass %in% main.classes])
+pol2ratios.count <- table(pol2ratios$ratioclass[pol2ratios$ratioclass %in% main.classes])  # v1.0: final classes
 df.count <- data.frame(class = names(pol2ratios.count),
                        counts = as.numeric(pol2ratios.count))
 
@@ -475,8 +519,13 @@ ggsave(filename = paste0(project_dir, "/", curname, "_barplot_logscaled.pdf"),
                        bar.out2, width = 5, height = 6)
 
 
-total.genelist <- (read.table(paste0(script_source, "/gene_2K_coord_hg38.tsv"),
-                    sep = "\t", header = TRUE))$GENE
+# v1.0 fix: the gene reference lives in references/ (previously read from scripts/, which failed)
+generef <- Sys.getenv("GENEREF")
+if (generef == "") generef <- file.path(dirname(normalizePath(script_source)), "references", "gene_2K_coord_hg38.tsv")
+total.genelist <- (read.table(generef, sep = "\t", header = TRUE))[, 5]
+# v2.0: genes removed with OVERLAP_EXCLUDE are not counted as depleted
+excl_file <- sub("\\.tsv$", "_excluded_genes.txt", path_to_ratio_table)
+if (file.exists(excl_file)) total.genelist <- setdiff(total.genelist, sub("\\|.*$", "", readLines(excl_file)))
 
 
 ### Donut Plot
@@ -552,10 +601,29 @@ cat(
   paste0("Releasing Genes: ",sum(pol2ratios$ratioclass == "Release"), "\n"),
   paste0("Clogging Genes: ", sum(pol2ratios$ratioclass == "Clog"), "\n"),
   paste0("Unloading Genes: ",sum(pol2ratios$ratioclass == "Unload"), "\n"),
-  paste0("Overall Gain Genes: ", length(total_gain_genes), "\n"),
-  paste0("Overall Loss Genes: ", length(total_loss_genes), "\n"),
+  paste0("Overall Gain Genes: ", sum(pol2ratios$ratioclass == "Gain"), "\n"),
+  paste0("Overall Loss Genes: ", sum(pol2ratios$ratioclass == "Loss"), "\n"),
+  paste0("Genes meeting more than one ratio class (resolved by tie-break): ", sum(pol2ratios$ambiguous), "\n"),
+  paste0("Assay: ", Sys.getenv("ASSAY", "chip"), "\n"),
+  paste0("Overlapping-locus exclusion (-x): ", Sys.getenv("OVERLAP_EXCLUDE", "none"), "\n"),
   file = outfile
 )
+if (!is.null(loci)) {
+  ov <- pol2ratios$overlap_any %in% "Y"; ovs <- pol2ratios$overlap_sense %in% "Y"; sh <- pol2ratios$ratioclass != "None"
+  cat(paste0("Considered genes at overlapping loci (any window overlaps another gene, either strand): ", sum(ov),
+             " (", round(100 * mean(ov), 1), "%); same strand: ", sum(ovs), " (", round(100 * mean(ovs), 1), "%)\n"),
+      paste0("Shifted genes at overlapping loci: ", sum(ov & sh), " of ", sum(sh), " (", round(100 * mean(ov[sh]), 1),
+             "%); unshifted: ", round(100 * mean(ov[!sh]), 1), "%\n"),
+      file = outfile, append = TRUE, sep = "")
+  if ("active_overlap_any" %in% colnames(pol2ratios)) {
+    act <- pol2ratios$active_overlap_any %in% "Y"
+    cat(paste0("Considered genes overlapping a transcribed partner gene: ", sum(act), " (", round(100 * mean(act), 1),
+               "%); overlapping only silent partners: ", sum(ov & !act), " (", round(100 * mean(ov & !act), 1), "%)\n"),
+        paste0("Shifted genes overlapping a transcribed partner: ", sum(act & sh), " of ", sum(sh), " (",
+               round(100 * mean(act[sh]), 1), "%); unshifted: ", round(100 * mean(act[!sh]), 1), "%\n"),
+        file = outfile, append = TRUE, sep = "")
+  }
+}
 
 
 
@@ -581,9 +649,9 @@ ggsave(filename=paste0(project_dir,"/",curname,"_unloading_cdf.pdf"),
 ### enrichment plots
 dotplot_name <- paste0(project_dir, "/",curname, "_enrichment.pdf")
 dotdata_name <- paste0(project_dir, "/",curname, "_enrichment_table.txt")
-dot.data <- makeEnrichmentDotPlot(pol2ratios, gene_cat_table, main.classes)
+dot.data <- makeEnrichmentDotPlot(pol2ratios, gene_cat_table, main.classes, Sys.getenv("GENESET_DIR"))
 dotplot <- dot.data[[1]]
-ggsave(filename=dotplot_name, dotplot, height = 6, width = 6)
+ggsave(filename=dotplot_name, dotplot, height = 6, width = 10)
 
 write.table(x=as.data.frame(dot.data[[2]]), file=dotdata_name,
             sep="\t", row.names = FALSE,
@@ -594,5 +662,5 @@ cat(" - Enrichment plots made.\n")
 pdf(file=paste0(project_dir, "/",
                curname, "_radar_plot_100perc.pdf"),
                width=6,height=6)
-print(getRadar(pol2ratios, 100))
+invisible(getRadar(pol2ratios, 100))
 graphics.off()

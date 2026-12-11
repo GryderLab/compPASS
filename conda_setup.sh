@@ -1,2 +1,3 @@
 #!/bin/bash
-$CONDAVAL env create -f compPASS_env.yaml
+# create the compPASS environment (platform independent)
+${CONDA_EXE:-conda} env create -f environment.yml
